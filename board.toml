@@ -191,6 +191,11 @@ text_fixups = [
   # keeps 'BGRA' scanout instead of switching to XR10 ('b3a8'/'w40a') or setting per-layer EDRCompensation
   # (which NativeLegacyDisplay::validateSwapMultiLayer rejects with e00002c2).
   "dyld_shared_cache_arm64e.01,40371bc,00014039,00008052",
+  # nuwa (24A446) CoreBrightness -[CBDisplayStateClient supported] at 0x22aafaf48.
+  # SpringBoard sees IsVirtualDevice even though backboardd provides a physical brightness service.
+  # Replace the VM query and boolean inversion with "mov w0, #1; nop" so BacklightServices keeps
+  # its DisplayMode client and CoreBrightness owns the AOD curve, transitions and wake restore.
+  "dyld_shared_cache_arm64e.38,26faf54,5b4efe9700000052,200080521f2003d5",
 ]
 # Static switches (owner-staged-apps, owner-dataprotect, uefi-watchdog, timebase-user, cs-lazy,
 # armcpu-edge, armcpu-psci-idle, wifi-aspm, native-ufs-ah8, vsync-fixed, boot-payload-release,
