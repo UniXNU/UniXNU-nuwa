@@ -84,6 +84,17 @@ static NSInteger nuwaGetInteger(id obj, const char *selName, NSInteger fallback)
     return ((NSInteger (*)(id, SEL))objc_msgSend)(obj, sel);
 }
 
+static BOOL nuwaGetBOOL(id obj, const char *selName, BOOL fallback) {
+    if (obj == nil) {
+        return fallback;
+    }
+    SEL sel = sel_registerName(selName);
+    if (![obj respondsToSelector:sel]) {
+        return fallback;
+    }
+    return ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel);
+}
+
 static CGRect nuwaGetRect(id obj, const char *selName) {
     if (obj == nil) {
         return CGRectZero;
@@ -242,8 +253,18 @@ static BOOL gHookCSVCViewDidDisappear = NO;
 static IMP gOrigCSVCViewDidDisappear = NULL;
 
 static BOOL gNuwaHidStatusBarWindow = NO;
+static BOOL gNuwaHidFakeStatusBar = NO;
 static int gSBWinLogCount = 0;
 static BOOL gLoggedLandscapeSnapshot = NO;
+static BOOL gNuwaFakeSBLogInit = NO;
+static BOOL gNuwaFakeSBLastPresent = NO;
+static BOOL gNuwaFakeSBLastHidden = NO;
+static BOOL gNuwaFakeSBLastWrapperPresent = NO;
+static BOOL gNuwaFakeSBLastWrapperHidden = NO;
+static BOOL gNuwaFakeSBLastLandscape = NO;
+static CGFloat gNuwaFakeSBLastAlpha = -1.0;
+static int gNuwaFakeSBLogCount = 0;
+static const int kNuwaFakeSBLogLimit = 80;
 
 static BOOL nuwaIsLandscapeOrientation(NSInteger o) {
     return (o == 3 || o == 4);
@@ -391,23 +412,62 @@ static void nuwaApplyFakeStatusBarVisibility(id coverSheetView, BOOL isLandscape
             nuwaLogLandscapeSnapshotOnce(coverSheetView, fakeSB, fakeWrapper);
             if (fakeSB != nil) {
                 nuwaSetBOOL(fakeSB, "setHidden:", YES);
-                nuwaSetCGFloat(fakeSB, "setAlpha:", 0.0);
             }
             if (fakeWrapper != nil) {
                 nuwaSetBOOL(fakeWrapper, "setHidden:", YES);
             }
-        } else {
+            gNuwaHidFakeStatusBar = (fakeSB != nil || fakeWrapper != nil);
+        } else if (gNuwaHidFakeStatusBar) {
             if (fakeSB != nil) {
                 nuwaSetBOOL(fakeSB, "setHidden:", NO);
-                nuwaSetCGFloat(fakeSB, "setAlpha:", 1.0);
             }
             if (fakeWrapper != nil) {
                 nuwaSetBOOL(fakeWrapper, "setHidden:", NO);
             }
+            gNuwaHidFakeStatusBar = NO;
         }
         nuwaSetStatusBarWindowHidden(isLandscape);
     } @catch (id exc) {
         nuwaLog("exception in fakeStatusBar visibility: %p", (__bridge void *)exc);
+    }
+}
+
+static void nuwaLogFakeStatusBarState(id fakeSB, id fakeWrapper, BOOL isLandscape) {
+    if (gNuwaFakeSBLogCount >= kNuwaFakeSBLogLimit) {
+        return;
+    }
+    @try {
+        BOOL present = (fakeSB != nil);
+        BOOL wrapperPresent = (fakeWrapper != nil);
+        BOOL hidden = present ? nuwaGetBOOL(fakeSB, "isHidden", NO) : NO;
+        BOOL wrapperHidden = wrapperPresent ? nuwaGetBOOL(fakeWrapper, "isHidden", NO) : NO;
+        CGFloat alpha = present ? nuwaGetCGFloat(fakeSB, "alpha", -1.0) : -1.0;
+        if (gNuwaFakeSBLogInit &&
+            present == gNuwaFakeSBLastPresent &&
+            hidden == gNuwaFakeSBLastHidden &&
+            wrapperPresent == gNuwaFakeSBLastWrapperPresent &&
+            wrapperHidden == gNuwaFakeSBLastWrapperHidden &&
+            isLandscape == gNuwaFakeSBLastLandscape &&
+            alpha == gNuwaFakeSBLastAlpha) {
+            return;
+        }
+        gNuwaFakeSBLogInit = YES;
+        gNuwaFakeSBLastPresent = present;
+        gNuwaFakeSBLastHidden = hidden;
+        gNuwaFakeSBLastWrapperPresent = wrapperPresent;
+        gNuwaFakeSBLastWrapperHidden = wrapperHidden;
+        gNuwaFakeSBLastLandscape = isLandscape;
+        gNuwaFakeSBLastAlpha = alpha;
+        gNuwaFakeSBLogCount++;
+        nuwaLog("fakeStatusBar state #%d/%d: landscape=%d present=%d hidden=%d alpha=%.3f wrapper=%d wrapperHidden=%d",
+                gNuwaFakeSBLogCount, kNuwaFakeSBLogLimit,
+                isLandscape ? 1 : 0, present ? 1 : 0, hidden ? 1 : 0, alpha,
+                wrapperPresent ? 1 : 0, wrapperHidden ? 1 : 0);
+    } @catch (id exc) {
+        if (gNuwaFakeSBLogCount < kNuwaFakeSBLogLimit) {
+            gNuwaFakeSBLogCount++;
+            nuwaLog("exception in fakeStatusBar state log: %p", (__bridge void *)exc);
+        }
     }
 }
 
@@ -432,6 +492,12 @@ static void hook_CSCoverSheetVC_updateStatusBar(id self, SEL _cmd) {
             BOOL landscape = nuwaIsLandscapeView(csView) ||
                              nuwaIsLandscapeOrientation(nuwaGetInteger(self, "interfaceOrientation", 0));
             nuwaApplyFakeStatusBarVisibility(csView, landscape);
+            id fakeSB = nuwaGetIvarObj(csView, "_fakeStatusBar");
+            if (fakeSB == nil) {
+                fakeSB = nuwaGetObj(csView, "fakeStatusBar");
+            }
+            id fakeWrapper = nuwaGetIvarObj(csView, "_fakeStatusBarWrapperView");
+            nuwaLogFakeStatusBarState(fakeSB, fakeWrapper, landscape);
         }
     } @catch (id exc) {
         (void)exc;
