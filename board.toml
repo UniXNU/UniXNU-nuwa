@@ -202,6 +202,10 @@ text_fixups = [
   # the intermediate frame values through CA and BCAppleBacklightBrtControl.
   # ldr s1,[x19,#0x584] / b.eq +12 / orr w20,w20,#0x4000 / ldr s1,[x19,#0x65c]
   "dyld_shared_cache_arm64e.38,260cfd0,88b0805289cb80522811889a616a68bc,618645bd6000005494021232615e46bd",
+  # 24A446 -[CBAODState initWithDisplayID:] sets the perceptual dimming threshold at +0x40.
+  # Use the full 0..1 range for the initial ramp. Once FlipBook stops normal swaps, this
+  # panel cannot apply the remaining live CA updates. Preserve the curve, timing and prefs.
+  "dyld_shared_cache_arm64e.38,2676dbc,a899d9f288c9e7f2,0800c0f208f0e7f2",
 ]
 # Static switches (owner-staged-apps, owner-dataprotect, uefi-watchdog, timebase-user, cs-lazy,
 # armcpu-edge, armcpu-psci-idle, wifi-aspm, native-ufs-ah8, vsync-fixed, boot-payload-release,
