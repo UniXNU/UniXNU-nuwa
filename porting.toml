@@ -22,7 +22,7 @@ next_action = ["Recheck the display client and transition logic against the matc
 [[area.evidence]]
 kind = "source"
 reference = "board.toml"
-result = "nuwa selects nuwa_defconfig and dts/nuwa.dts. Frame-synchronous brightness and display state control are enabled for the integrated display."
+result = "nuwa selects nuwa_defconfig and dts/nuwa.dts. Frame-synchronous brightness and display state control are enabled for the integrated display. The AOD-specific 24A446 fixup relies on live updates from the native transition controller."
 
 [[area.evidence]]
 kind = "source"
@@ -117,7 +117,7 @@ next_action = ["Check for premature target writes at the start of the AOD ramp i
 [[area.evidence]]
 kind = "source"
 reference = "board.toml"
-result = "On 24A446, CBDisplayStateClient rejects virtual displays. Enable the client for the physical nuwa panel so SpringBoard can send DisplayMode transitions to CoreBrightness without changing other platform queries. On nuwa v9, AlwaysOn and ActiveOn completed and the driver reported DBV 470 to 68 and back to 468. The initial target can precede the frame-by-frame ramp."
+result = "On 24A446, CBDisplayStateClient rejects virtual displays. Enable the client for the physical nuwa panel so SpringBoard can send DisplayMode transitions to CoreBrightness without changing other platform queries. On nuwa v9, AlwaysOn and ActiveOn completed and the driver reported DBV 470 to 68 and back to 468. On v9 a 25.52 to 5.36 nit transition published DBV 100 to 18 to 100 before the ramp. Under isAODActive, v10 sets the existing 0x4000 flag to keep target calculation separate from the per-frame brightness writes."
 
 [[area.evidence]]
 kind = "source"

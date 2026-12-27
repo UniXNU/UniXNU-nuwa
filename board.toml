@@ -196,6 +196,12 @@ text_fixups = [
   # Replace the VM query and boolean inversion with "mov w0, #1; nop" so BacklightServices keeps
   # its DisplayMode client and CoreBrightness owns the AOD curve, transitions and wake restore.
   "dyld_shared_cache_arm64e.38,26faf54,5b4efe9700000052,200080521f2003d5",
+  # 24A446 __DisplaySetLogicalBrightnessInternal, immediately after isAODActive (states 1..4).
+  # Keep the existing normal/AOD minimum selection. During AOD set the native 0x4000 flag
+  # to skip the immediate target write at 0x22aa0dcac. CBAODTransitionController supplies
+  # the intermediate frame values through CA and BCAppleBacklightBrtControl.
+  # ldr s1,[x19,#0x584] / b.eq +12 / orr w20,w20,#0x4000 / ldr s1,[x19,#0x65c]
+  "dyld_shared_cache_arm64e.38,260cfd0,88b0805289cb80522811889a616a68bc,618645bd6000005494021232615e46bd",
 ]
 # Static switches (owner-staged-apps, owner-dataprotect, uefi-watchdog, timebase-user, cs-lazy,
 # armcpu-edge, armcpu-psci-idle, wifi-aspm, native-ufs-ah8, vsync-fixed, boot-payload-release,
