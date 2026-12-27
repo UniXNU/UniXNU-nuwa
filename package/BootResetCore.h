@@ -51,6 +51,9 @@ static inline int br_find(const struct br_arbiter *a, struct br_found *f) {
   return f->apid < 0 ? 3 : 0;
 }
 static inline int br_wait(volatile uint32_t *base) {
+#ifdef BR_HOST_COMMAND
+  BR_HOST_COMMAND(base);
+#endif
   for (unsigned n = 0; n < BR_POLLS; ++n) {
     uint32_t s = base[BR_STATUS / 4];
     if (s & BR_STATUS_DONE) return (s & BR_STATUS_ERRORS) ? 2 : 0;

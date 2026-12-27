@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Fast local pre-push gate for UniXNU-fuxi to catch regressions before pushing.
+"""Fast local pre-push gate for UniXNU-nuwa to catch regressions before pushing.
 
 Checks:
   1. board.toml / feeds.toml / os-profiles / configs / firmware manifests sanity
   2. Full XNU patch stack validation (`git apply --stat` and live sequential apply when local XNU exists)
   3. Python scripts syntax (`py_compile`) + Bash syntax (`bash -n scripts/package.sh`) + USB stage-only check
-  4. Device tree compilation (`dtc` on dts/fuxi.dts)
+  4. Device tree compilation (`dtc` on dts/nuwa.dts)
   5. Host C/C++ ASan+UBSan unit tests (`package/tests/*` and driver submodules)
   6. Repository hygiene audit (only https://github.com/UniXNU/* URLs, no legacy HAL/m2v artifacts)
   7. Porting record validation (`porting-record.py check`)
@@ -54,14 +54,17 @@ def check_configs():
     board = tomllib.loads((DEVICE / 'board.toml').read_text())
     profile = tomllib.loads((DEVICE / 'os-profiles/ios-27.0.1-24A446-v57ap/profile.toml').read_text())
     feeds = tomllib.loads((DEVICE / 'feeds.toml').read_text())
-    defconfig = (DEVICE / 'configs/fuxi_defconfig').read_text()
+    defconfig = (DEVICE / 'configs/nuwa_defconfig').read_text()
 
+    if (board['board']['name'], board['kernel']['defconfig'], board['device_tree']['source']) != (
+            'nuwa', 'nuwa_defconfig', 'device:dts/nuwa.dts'):
+        raise CheckFailure('Expected the nuwa board, defconfig and device tree')
     if board.get('arch', {}).get('page_size') != 16384:
         raise CheckFailure('board.toml [arch].page_size must be 16384')
     if 'CONFIG_XNU_ARM64_16K_PAGES=y' not in defconfig:
-        raise CheckFailure('configs/fuxi_defconfig must enable CONFIG_XNU_ARM64_16K_PAGES=y')
+        raise CheckFailure('configs/nuwa_defconfig must enable CONFIG_XNU_ARM64_16K_PAGES=y')
     if 'CONFIG_XNU_NATIVE_CS_HASH_CACHE=n' not in defconfig:
-        raise CheckFailure('configs/fuxi_defconfig must set CONFIG_XNU_NATIVE_CS_HASH_CACHE=n')
+        raise CheckFailure('configs/nuwa_defconfig must set CONFIG_XNU_NATIVE_CS_HASH_CACHE=n')
 
     rt = board.get('payload', {}).get('runtime', {})
     if rt.get('gpu_backend') != 'native':
@@ -70,24 +73,41 @@ def check_configs():
         raise CheckFailure('board.toml [payload.runtime].skip_setup must be true')
 
     ud = board.get('userdata', {})
-    if (ud.get('first_lba'), ud.get('last_lba'), ud.get('lba_bytes')) != (3110976, 62165000, 4096):
-        raise CheckFailure(f'Unexpected 12+256GB fuxi LUN 0 userdata geometry: {ud}')
+    if (ud.get('first_lba'), ud.get('last_lba'), ud.get('lba_bytes')) != (3110976, 124331002, 4096):
+        raise CheckFailure(f'Unexpected 24+512GB nuwa LUN 0 userdata geometry: {ud}')
 
     kernel_args = board['payload']['kernel_args']
     cmdline = ' '.join(kernel_args)
     if len(cmdline) >= 1000:
         raise CheckFailure(f'board.toml kernel_args too long: {len(cmdline)} bytes (limit < 1000)')
     for required in ('vsync=120', 'dpu-scanout=2', 'dpu-ubwc=2', 'dpu-vblank=1',
-                     'audio=12', 'haptics=1', 'cam=1', 'sensors=1', 'modem=1', 'aks=1', 'aks-data-identity=2'):
+                     'audio=12', 'haptics=1', 'cam=0', 'promotion=1', 'cb_enable_aod=1',
+                     'cb_aod_force_live_updates=1', 'sensors=1', 'modem=1', 'aks=1', 'aks-data-identity=2'):
         if required not in kernel_args:
             raise CheckFailure(f'board.toml kernel_args missing required switch: {required}')
     if 'vsync-fixed=0' in kernel_args:
         raise CheckFailure('board.toml kernel_args must not force vsync-fixed=0 (must use locked vsync-fixed=1)')
 
-    fixup_re = re.compile(r'^[A-Za-z0-9._-]+,[0-9a-fA-F]+,[0-9a-fA-F]{8},[0-9a-fA-F]{8}$')
-    for fx in board['payload'].get('text_fixups', []):
-        if not fixup_re.fullmatch(fx):
+    brightness = board['adt']['core-brightness']['u32']
+    for key in ('syncdbv-supported', 'sync-display-state-control'):
+        if brightness.get(key) != 1:
+            raise CheckFailure(f'nuwa requires /core-brightness/{key} = 1')
+
+    # Match the board's whole ARM64 instructions, up to CS_TEXT_FIXUP_BYTES (16).
+    fixups = board['payload']['text_fixups']
+    if len(fixups) > 32:
+        raise CheckFailure('More text fixups than XNU can register')
+    fixup_re = re.compile(
+        r'[A-Za-z0-9._-]{1,63},(?P<offset>[0-9a-fA-F]{1,16}),'
+        r'(?P<original>(?:[0-9a-fA-F]{8}){1,4}),(?P<replacement>[0-9a-fA-F]+)'
+    )
+    for fx in fixups:
+        match = fixup_re.fullmatch(fx)
+        if not match or len(match['original']) != len(match['replacement']):
             raise CheckFailure(f'Malformed text_fixup in board.toml: {fx!r}')
+        offset, size = int(match['offset'], 16), len(match['original']) // 2
+        if offset % 4 or offset % 16384 + size > 16384:
+            raise CheckFailure(f'Unaligned or cross-page text_fixup: {fx!r}')
 
     for item in board['kernel'].get('archives', []):
         if item.startswith('device:'):
@@ -244,7 +264,7 @@ def check_scripts():
 
 
 def check_dts(sm8550_dir=None):
-    step('4. Device tree compilation (dts/fuxi.dts)')
+    step('4. Device tree compilation (dts/nuwa.dts)')
     if not shutil.which('dtc'):
         print('  SKIP: dtc not installed')
         return
@@ -267,10 +287,10 @@ def check_dts(sm8550_dir=None):
     if inc_dir is None:
         print('  SKIP: sm8550.dtsi not found locally')
         return
-    with tempfile.TemporaryDirectory(prefix='fuxi-dtb-') as td:
-        out_dtb = Path(td) / 'fuxi.dtb'
-        run_cmd(['dtc', '-@', '-I', 'dts', '-O', 'dtb', '-i', inc_dir, '-o', out_dtb, DEVICE / 'dts/fuxi.dts'])
-    print(f'  OK: dts/fuxi.dts compiled cleanly with {inc_dir}')
+    with tempfile.TemporaryDirectory(prefix='nuwa-dtb-') as td:
+        out_dtb = Path(td) / 'nuwa.dtb'
+        run_cmd(['dtc', '-@', '-I', 'dts', '-O', 'dtb', '-i', inc_dir, '-o', out_dtb, DEVICE / 'dts/nuwa.dts'])
+    print(f'  OK: dts/nuwa.dts compiled cleanly with {inc_dir}')
 
 
 def check_host_tests():
@@ -290,7 +310,7 @@ def check_host_tests():
             ('fuxi_mm_rails_host', [tests_dir / 'fuxi_mm_rails_host.c'], ['-I', pkg]),
             ('fuxi_audio_capture_host', [tests_dir / 'fuxi_audio_capture_host.c', pkg / 'ShengAudioReach.c', pkg / 'ShengGpr.c'], ['-I', pkg]),
             ('fuxi_hid_thermal_host', [tests_dir / 'fuxi_hid_thermal_host.c'], ['-I', pkg]),
-            ('boot_reset_host', [tests_dir / 'boot_reset_host.c'], ['-I', pkg, '-lpthread']),
+            ('boot_reset_host', [tests_dir / 'boot_reset_host.c'], ['-I', pkg]),
         ]
         for name, srcs, flags in c_tests:
             exe = tmp / name
@@ -319,13 +339,14 @@ def check_host_tests():
             out = run_cmd([sh_exe, '-c', 'uname -s && pwd && echo FUXI_SH_OK'])
             if 'FUXI_SH_OK' not in out:
                 raise CheckFailure(f'fuxi-sh host smoke test failed: {out!r}')
-    print(f'  OK: all {len(c_tests) + len(cpp_tests)} package/tests/ ASan+UBSan suites + fuxi-sh smoke passed')
+            print('  OK: fuxi-sh smoke passed')
+    print(f'  OK: all {len(c_tests) + len(cpp_tests)} package/tests/ ASan+UBSan suites passed')
 
 
 def check_hygiene():
     step('6. Repository hygiene audit')
     if (DEVICE / 'LICENSE').exists():
-        raise CheckFailure('LICENSE file must not exist in UniXNU-fuxi')
+        raise CheckFailure('LICENSE file must not exist in UniXNU-nuwa')
     gitmodules = (DEVICE / '.gitmodules').read_text()
     for m in re.finditer(r'url\s*=\s*(\S+)', gitmodules):
         url = m.group(1)

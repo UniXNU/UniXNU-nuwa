@@ -245,7 +245,12 @@ next_action = ["Confirm Finder/lockdownd USB pairing and OTG host enumeration on
 [[area.evidence]]
 kind = "source"
 reference = "scripts/pre-push-check.py"
-result = "Automated 7-stage local pre-push verification gate passing cleanly."
+result = "Validate the nuwa partition geometry, boot switches, DTS and equal-width, page-local ARM64 text fixups up to 16 bytes."
+
+[[area.evidence]]
+kind = "source"
+reference = "package/tests/boot_reset_host.c"
+result = "A synchronous PMIC model tests command completion, failures, timeout and reboot-cell readback independently of host scheduling."
 
 [[area]]
 id = "camera"

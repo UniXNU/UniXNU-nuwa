@@ -1,26 +1,28 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Host ASan+UBSan test for BootResetCore.h against a software model of SM8550 SPMI PMIC arbiter v7.
 #include <assert.h>
-#include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
+
+// Complete the submitted command synchronously so host scheduling cannot race BR_POLLS.
+static void simulate_command(volatile uint32_t *channel);
+#define BR_HOST_COMMAND simulate_command
 #include "BootResetCore.h"
 
 static volatile uint32_t core[0x3000 / 4], cnfg[0x4000 / 4];
 static volatile uint32_t obs[0x8000 / 4];
 static volatile uint32_t chn[0x1000 * 64 / 4];
-static volatile int stop, deny_writes, fail_reads;
+static int online, deny_writes, fail_reads;
 static uint8_t sdam[256];
 static unsigned writes_seen, reads_seen;
 static int wrote_apid = -1;
 
 static void serve(volatile uint32_t *ch, int is_write, int apid) {
     uint32_t cmd = ch[BR_CMD / 4];
-    if (!cmd && !(ch[BR_STATUS / 4] & 0x100)) return;
-    if (ch[BR_STATUS / 4] & 0x100) return;
-    ch[BR_STATUS / 4] |= 0x100;
+    ch[BR_STATUS / 4] = 0;
+    if (!online) return;
     uint8_t op = cmd >> 27, addr = (cmd >> 4) & 0xff;
     if (is_write) {
         assert(op == BR_OP_EXT_WRITEL && (cmd & 7) == 0);
@@ -43,23 +45,18 @@ static void serve(volatile uint32_t *ch, int is_write, int apid) {
     ch[BR_STATUS / 4] |= BR_STATUS_DONE;
 }
 
-static void *device(void *arg) {
-    (void)arg;
-    while (!stop) {
-        for (int apid = 0; apid < 64; ++apid) {
-            serve(&obs[(0x20 * apid) / 4], 0, apid);
-            serve(&chn[(0x1000 * apid) / 4], 1, apid);
-        }
-        usleep(50);
-    }
-    return NULL;
-}
-
-static void rearm(void) {
+static void simulate_command(volatile uint32_t *channel) {
     for (int apid = 0; apid < 64; ++apid) {
-        obs[(0x20 * apid) / 4 + 2] = 0;
-        chn[(0x1000 * apid) / 4 + 2] = 0;
+        if (channel == &obs[BR_OBS_APID_STRIDE * apid / 4]) {
+            serve(channel, 0, apid);
+            return;
+        }
+        if (channel == &chn[BR_CHNL_APID_STRIDE * apid / 4]) {
+            serve(channel, 1, apid);
+            return;
+        }
     }
+    assert(0 && "unexpected SPMI channel");
 }
 
 static void setup(uint32_t version, int apids) {
@@ -77,13 +74,13 @@ static void setup(uint32_t version, int apids) {
     sdam[BR_REBOOT_CELL] = 0x03;
     sdam[0x47] = 0xaa;
     sdam[0x49] = 0xbb;
+    online = 1;
     deny_writes = fail_reads = 0;
     writes_seen = reads_seen = 0;
     wrote_apid = -1;
 }
 
 int main(void) {
-    pthread_t t;
     struct br_arbiter a = { core, cnfg, 0 };
     struct br_found f;
     uint8_t before = 0, after = 0, v = 0;
@@ -101,23 +98,24 @@ int main(void) {
     setup(0x70000001u, 0);  assert(br_find(&a, &f) == 2);
 
     setup(0x70000001u, 40); assert(br_find(&a, &f) == 0);
-    pthread_create(&t, NULL, device, NULL);
-    rearm(); assert(br_read8(obs, &a, f.apid, BR_REBOOT_CELL, &before) == 0 && before == 0x03);
-    rearm(); chn[(0x1000 * f.apid) / 4] = 0;
+    assert(br_read8(obs, &a, f.apid, BR_REBOOT_CELL, &before) == 0 && before == 0x03);
     assert(br_write8(chn, f.apid, BR_REBOOT_CELL,
                      (uint8_t)((before & ~BR_REBOOT_MASK) | (BR_REBOOT_BOOTLOADER << BR_REBOOT_SHIFT))) == 0);
     assert(sdam[BR_REBOOT_CELL] == 0x05 && sdam[0x47] == 0xaa && sdam[0x49] == 0xbb &&
            wrote_apid == 7 && writes_seen == 1);
-    rearm(); assert(br_read8(obs, &a, f.apid, BR_REBOOT_CELL, &after) == 0 && after == 0x05);
-    stop = 1; pthread_join(t, NULL); stop = 0;
+    assert(br_read8(obs, &a, f.apid, BR_REBOOT_CELL, &after) == 0 && after == 0x05);
+
+    assert(reads_seen == 2 && writes_seen == 1);
+    setup(0x70000001u, 40); assert(br_find(&a, &f) == 0);
+    assert(br_set_bootloader(obs, chn, &a, f.apid, &before, &after) == 0);
+    assert(before == 0x03 && after == 0x05 && reads_seen == 2 && writes_seen == 1);
 
     setup(0x70000001u, 40); assert(br_find(&a, &f) == 0); deny_writes = 1;
-    pthread_create(&t, NULL, device, NULL);
-    rearm(); assert(br_write8(chn, f.apid, BR_REBOOT_CELL, 0x05) == 2 && sdam[BR_REBOOT_CELL] == 0x03);
-    fail_reads = 1; rearm(); assert(br_read8(obs, &a, f.apid, BR_REBOOT_CELL, &v) == 2);
-    stop = 1; pthread_join(t, NULL);
+    assert(br_write8(chn, f.apid, BR_REBOOT_CELL, 0x05) == 2 && sdam[BR_REBOOT_CELL] == 0x03);
+    fail_reads = 1; assert(br_read8(obs, &a, f.apid, BR_REBOOT_CELL, &v) == 2);
 
     setup(0x70000001u, 40); assert(br_find(&a, &f) == 0);
+    online = 0;
     assert(br_read8(obs, &a, f.apid, BR_REBOOT_CELL, &v) == 1);
     printf("PASS: boot_reset_host (SM8550 SPMI v7 SDAM48 + Gunyah WDT constants)\n");
     return 0;
