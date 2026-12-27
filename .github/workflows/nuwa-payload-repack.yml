@@ -1,0 +1,274 @@
+name: nuwa-payload-repack
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Output boot image tag (boot-nuwa-<tag>.img)"
+        type: string
+        default: "promotion-v8-aod"
+      expected_data_dbr_sha256:
+        description: "Optional expected SHA-256 for runtime/data.dbr"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  repack:
+    runs-on: ["self-hosted", "macOS", "X64", "unixnu-32g"]
+    timeout-minutes: 30
+    steps:
+      - name: Checkout UniXNU-nuwa (board config only)
+        uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: false
+
+      - name: Validate inputs and locate existing nuwa-build
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          EXPECTED_DBR_SHA: ${{ inputs.expected_data_dbr_sha256 }}
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${UNIXNU_UNIQUE_CHIP_ID:-}" ]; then
+            echo "::error::UNIXNU_UNIQUE_CHIP_ID secret is empty or missing"
+            exit 1
+          fi
+
+          if ! printf '%s' "$INPUT_TAG" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+            echo "::error::Invalid tag '$INPUT_TAG' (allowed: A-Za-z0-9._-)"
+            exit 1
+          fi
+
+          if [ -n "${EXPECTED_DBR_SHA:-}" ] && ! printf '%s' "$EXPECTED_DBR_SHA" | grep -Eq '^[0-9a-fA-F]{64}$'; then
+            echo "::error::Invalid expected_data_dbr_sha256 format"
+            exit 1
+          fi
+
+          FOUND=""
+          REL="out/nuwa/ios-27.0.1-24A446-v57ap/nuwa"
+          for cand in "$HOME/nuwa-build" "/Users/pipiguainb/nuwa-build" /Users/*/nuwa-build; do
+            if [ -d "$cand" ] \
+              && [ -f "$cand/$REL/kernel/kernel.macho" ] \
+              && [ -f "$cand/$REL/runtime/data.dbr" ] \
+              && [ -f "$cand/UniXNU/unixnu" ]; then
+              FOUND="$cand"
+              break
+            fi
+          done
+
+          if [ -z "$FOUND" ]; then
+            echo "::error::Could not locate usable nuwa-build directory with kernel.macho, data.dbr, and UniXNU/unixnu"
+            echo "whoami: $(whoami)"
+            echo "HOME: $HOME"
+            ls -la /Users || true
+            ls -la "$HOME" || true
+            exit 1
+          fi
+
+          WORK_DIR="$FOUND/$REL"
+          echo "Located NUWA_BUILD=$FOUND"
+          echo "WORK_DIR=$WORK_DIR"
+          {
+            echo "NUWA_BUILD=$FOUND"
+            echo "WORK_DIR=$WORK_DIR"
+            echo "TAG=$INPUT_TAG"
+          } >> "$GITHUB_ENV"
+
+          PRE_DBR_SHA=$(shasum -a 256 "$WORK_DIR/runtime/data.dbr" | awk '{print $1}')
+          echo "PRE_DBR_SHA=$PRE_DBR_SHA" >> "$GITHUB_ENV"
+          echo "Pre-build data.dbr sha256: $PRE_DBR_SHA"
+          if [ -n "${EXPECTED_DBR_SHA:-}" ]; then
+            EXP_LOWER=$(printf '%s' "$EXPECTED_DBR_SHA" | tr 'A-F' 'a-f')
+            if [ "$PRE_DBR_SHA" != "$EXP_LOWER" ]; then
+              echo "::error::Pre-build data.dbr SHA-256 mismatch: got $PRE_DBR_SHA expected $EXP_LOWER"
+              exit 1
+            fi
+          fi
+
+      - name: Sync board.toml, rebuild payload, and repack boot image
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          EXPECTED_DBR_SHA: ${{ inputs.expected_data_dbr_sha256 }}
+        run: |
+          set -euo pipefail
+
+          export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+          export PATH="/usr/local/opt/python@3.13/libexec/bin:/usr/local/opt/llvm/bin:/usr/local/opt/lld/bin:/usr/local/bin:/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
+          export SSL_CERT_FILE=/etc/ssl/cert.pem
+          export UNIXNU_GPU_BACKEND=native
+          export UNIXNU_PAGE_SIZE=16384
+          export UNIXNU_NATIVEMETAL_DIR="$NUWA_BUILD/device/drivers/NativeMetal"
+          export NATIVE_METAL_DIR="$NUWA_BUILD/device/drivers/NativeMetal"
+
+          PY=$(command -v python3)
+          echo "Using python3: $PY ($($PY --version))"
+
+          echo "old board.toml sha256: $(shasum -a 256 "$NUWA_BUILD/device/board.toml" | awk '{print $1}')"
+          cp "$GITHUB_WORKSPACE/device/board.toml" "$NUWA_BUILD/device/board.toml"
+          echo "new board.toml sha256: $(shasum -a 256 "$NUWA_BUILD/device/board.toml" | awk '{print $1}')"
+
+          OUT="$WORK_DIR/boot-nuwa-${TAG}.img"
+          cd "$NUWA_BUILD/UniXNU"
+          echo "CWD: $(pwd)"
+
+          "$PY" ./unixnu build payload \
+            -D ../device \
+            --uefi ../uefi-nuwa \
+            --gpu-backend native \
+            --unique-chip-id "$UNIXNU_UNIQUE_CHIP_ID"
+
+          "$PY" ./unixnu bootimg \
+            -D ../device \
+            --uefi ../uefi-nuwa \
+            -o "$OUT"
+
+          "$PY" ../device/scripts/repack-fuxi-inplace-boot.py \
+            "$OUT" \
+            --shim ../uefi-nuwa/BootShim/InPlace.S
+
+          echo "OUT=$OUT" >> "$GITHUB_ENV"
+
+      - name: Verify artifacts and stage upload
+        env:
+          EXPECTED_DBR_SHA: ${{ inputs.expected_data_dbr_sha256 }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import hashlib
+          import os
+          import pathlib
+          import struct
+          import sys
+
+          work_dir = pathlib.Path(os.environ["WORK_DIR"])
+          out_img = pathlib.Path(os.environ["OUT"])
+          expected_dbr = os.environ.get("EXPECTED_DBR_SHA", "").strip().lower()
+          pre_dbr = os.environ.get("PRE_DBR_SHA", "").strip().lower()
+          max_boot_size = 201326592
+
+          kernel_path = work_dir / "kernel" / "kernel.macho"
+          dbr_path = work_dir / "runtime" / "data.dbr"
+          payload_path = work_dir / "payload" / "payload.img"
+
+          for p in (kernel_path, dbr_path, payload_path, out_img):
+              if not p.is_file():
+                  raise SystemExit("Missing expected file: " + str(p))
+
+          def sha256_file(path):
+              h = hashlib.sha256()
+              with path.open("rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          print("=== File sizes & SHA-256 ===")
+          shas = {}
+          for p in (kernel_path, dbr_path, payload_path, out_img):
+              sz = p.stat().st_size
+              digest = sha256_file(p)
+              shas[p.name] = digest
+              print(f"{sz:>12}  {digest}  {p}")
+
+          dbr_sha = shas["data.dbr"]
+          if pre_dbr and dbr_sha != pre_dbr:
+              raise SystemExit(f"data.dbr changed during build: {pre_dbr} -> {dbr_sha}")
+          if expected_dbr and dbr_sha != expected_dbr:
+              raise SystemExit(f"data.dbr SHA-256 mismatch: got {dbr_sha}, expected {expected_dbr}")
+
+          boot_size = out_img.stat().st_size
+          if boot_size > max_boot_size:
+              raise SystemExit(f"boot image too large: {boot_size} > {max_boot_size}")
+
+          payload = payload_path.read_bytes()
+          for needle in (
+              b"40371bc,00014039,00008052",
+              b"cb_aod_force_live_updates=1",
+          ):
+              cnt = payload.count(needle)
+              print(f"payload needle {needle.decode()!r}: count={cnt}")
+              if cnt < 1:
+                  raise SystemExit("Missing required needle in payload.img: " + needle.decode())
+
+          def parse_node(buf, off):
+              nprops, nchildren = struct.unpack_from("<II", buf, off)
+              off += 8
+              props = {}
+              for _ in range(nprops):
+                  raw_name = buf[off:off + 32]
+                  off += 32
+                  pname = raw_name.split(b"\x00", 1)[0].decode("ascii", "replace")
+                  plen_raw, = struct.unpack_from("<I", buf, off)
+                  off += 4
+                  plen = plen_raw & 0x7FFFFFFF
+                  pval = buf[off:off + plen]
+                  off += (plen + 3) & ~3
+                  props[pname] = pval
+              children = []
+              for _ in range(nchildren):
+                  child, off = parse_node(buf, off)
+                  children.append(child)
+              return (props, children), off
+
+          def find_child(node, target_name):
+              props, children = node
+              for ch in children:
+                  cp, _ = ch
+                  cname = cp.get("name", b"").split(b"\x00", 1)[0].decode("ascii", "replace")
+                  if cname == target_name:
+                      return ch
+              return None
+
+          root_pat = b"name" + (b"\x00" * 28) + struct.pack("<I", 12) + b"device-tree\x00"
+          found_cb = None
+          pos = 0
+          while True:
+              idx = payload.find(root_pat, pos)
+              if idx == -1:
+                  break
+              if idx >= 8:
+                  try:
+                      root, _ = parse_node(payload, idx - 8)
+                      cb = find_child(root, "core-brightness")
+                      if cb is not None:
+                          found_cb = cb
+                          print(f"Found ADT root at {hex(idx - 8)}")
+                          break
+                  except Exception as exc:
+                      print(f"ADT candidate at {hex(idx - 8)} failed: {exc}")
+              pos = idx + 1
+
+          if found_cb is None:
+              raise SystemExit("ADT /device-tree/core-brightness node not found in payload.img")
+
+          cb_props, _ = found_cb
+          print("core-brightness props:", sorted(cb_props.keys()))
+          for key in ("syncdbv-supported", "sync-display-state-control"):
+              raw = cb_props.get(key)
+              if raw is None or len(raw) != 4:
+                  raise SystemExit(f"Missing or malformed u32 property {key}: {raw!r}")
+              val, = struct.unpack("<I", raw)
+              print(f"  {key} = {val}")
+              if val != 1:
+                  raise SystemExit(f"Unexpected value for {key}: {val} (expected 1)")
+
+          print("All payload and boot image verifications PASSED.")
+          PY
+
+          mkdir -p "$GITHUB_WORKSPACE/artifact"
+          cp "$OUT" "$GITHUB_WORKSPACE/artifact/boot-nuwa-${TAG}.img"
+          ls -l "$GITHUB_WORKSPACE/artifact/boot-nuwa-${TAG}.img"
+          shasum -a 256 "$GITHUB_WORKSPACE/artifact/boot-nuwa-${TAG}.img"
+
+      - name: Upload boot image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-nuwa-${{ inputs.tag }}
+          path: ${{ github.workspace }}/artifact/boot-nuwa-${{ inputs.tag }}.img
+          retention-days: 1
+          if-no-files-found: error
