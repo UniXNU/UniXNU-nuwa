@@ -451,10 +451,13 @@ extern "C" void sheng_display_standby_notify(bool off) {{
     if (&qcom_dsi_backlight_display_power) qcom_dsi_backlight_display_power(!off);
 }}
 extern "C" bool qcom_dsi_backlight_mmio_ready(void);
+extern "C" bool qcom_dsi_backlight_wait_awake(uint32_t timeout_ms);
 extern "C" bool sheng_display_standby_mmio_ready(void) {{
     return qcom_dsi_backlight_mmio_ready();
 }}
-extern "C" void sheng_display_standby_wait_awake(void) {{}}
+extern "C" bool sheng_display_standby_wait_awake(void) {{
+    return qcom_dsi_backlight_wait_awake(1500u);
+}}
 extern "C" int boot_progress_prepare_scanout(void) {{return 1;}}
 extern "C" void boot_progress_cancel_scanout(void) {{}}
 extern "C" void boot_progress_stage(const char *) {{}}
