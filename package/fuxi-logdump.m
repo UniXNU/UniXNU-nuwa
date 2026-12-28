@@ -44,7 +44,7 @@ static const char *const kDefaultProcesses[] = {
     "Journal", "Podcasts", "MobileStore", "Freeform", "Translate", "translationd", "mobileassetd",
     "Setup", "budd", "mobileactivationd", "purplebuddy",
     "akd", "Preferences", "accountsd", "appleaccountd", "familycircled", "Family", "cdpd",
-    "amsaccountsd", "adid", "absd", "unixnu-anisetted", "unixnu-sapd", "fuxi-cellular", "CommCenter", "abm-helper", "installd", "fairplayd.H2",
+    "amsaccountsd", "adid", "absd", "unixnu-anisetted", "unixnu-nacd", "unixnu-sapd", "fuxi-cellular", "CommCenter", "abm-helper", "installd", "fairplayd.H2",
     "locationd", "Measure", "GeneralMapsWidget", "Maps",
     "wifid", "wifip2pd", "rapportd", "PerfPowerServices", "powerd", "bluetoothd", "sharingd",
     "NativeAdrenoMetal",

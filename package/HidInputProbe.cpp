@@ -44,6 +44,7 @@ extern "C" void sheng_bluetooth_probe(void); // BluetoothProbe.cpp, boot-arg blu
 extern "C" void sheng_adsp_probe(void);   // AdspProbe.cpp, boot-arg adsp=1 (survey) / adsp=2 (DSP + GLINK)
 extern "C" void fuxi_sensors_start(void); // fuxi_sensors.c, SM8550 ADSP/SSC QSH sensors + FastRPC file service
 extern "C" void sheng_battery_probe(void); // BatteryProbe.cpp, boot-arg battery=1 or adsp=2
+extern "C" { extern volatile int32_t native_battery_stats[16]; }
 extern "C" void sheng_audio_probe(void);  // AudioProbe.cpp, pure-kernel NativeIOA2Audio + QcomCs35l41Audio
 extern "C" void fuxi_camera_probe(void);  // CameraProbe.cpp, pure-kernel FuxiCamera + FuxiVirtualUvc
 extern "C" void fuxi_usb_probe(void);     // UsbProbe.cpp, boot-arg usb=1 (native AppleUSBXDCI device stack)
@@ -244,6 +245,15 @@ void native_hid_input_probe(void) {
     sheng_adsp_probe();      // SM8550 ADSP survey (default adsp=1) or DSP+GLINK (adsp=2), see AdspProbe.cpp
     fuxi_sensors_start();    // SM8550 ADSP/SSC QSH sensors (accel, gyro, mag, prox, orient, ALS, compass)
     sheng_battery_probe();   // IOPMPowerSource over PMIC GLINK (adsp=2 or battery=1), see BatteryProbe.cpp
+    // Let launchd/SpringBoard observe the real IOPMPowerSource (and its battery percentage) from the
+    // first frame: wait briefly for AppleSmartBattery to publish, bounded so a failed ADSP cannot hang boot.
+    for (int waited = 0; waited < 8000; ++waited) {
+        const int32_t st = native_battery_stats[0];
+        if (st == 4 || st <= 0) {
+            break;
+        }
+        IOSleep(1);
+    }
     sheng_audio_probe();     // Pure-kernel NativeIOA2Audio + QcomCs35l41Audio + QcomPmicHaptics, see AudioProbe.cpp
     fuxi_camera_probe();     // Pure-kernel FuxiCamera + FuxiVirtualUvc (cam=1), see CameraProbe.cpp
     fuxi_usb_probe();        // SM8550 DWC3 + AppleUSBXDCI native USB device stack (boot-arg usb=1), see UsbProbe.cpp
