@@ -450,6 +450,10 @@ extern "C" void sm8550_apps_smmu_unlock(void) {{IOLockUnlock(fuxi_apps_smmu_lock
 extern "C" void sheng_display_standby_notify(bool off) {{
     if (&qcom_dsi_backlight_display_power) qcom_dsi_backlight_display_power(!off);
 }}
+extern "C" bool qcom_dsi_backlight_mmio_ready(void);
+extern "C" bool sheng_display_standby_mmio_ready(void) {{
+    return qcom_dsi_backlight_mmio_ready();
+}}
 extern "C" void sheng_display_standby_wait_awake(void) {{}}
 extern "C" int boot_progress_prepare_scanout(void) {{return 1;}}
 extern "C" void boot_progress_cancel_scanout(void) {{}}
