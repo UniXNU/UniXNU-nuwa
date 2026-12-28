@@ -102,6 +102,11 @@ PROTOTYPES = {
     'cancelSwapsAfterTimeout': 'bool cancelSwapsAfterTimeout()',
     'create_default_fb_surface': 'void create_default_fb_surface()',
     'protectionBits': 'uint64_t protectionBits()',
+    'setNotifyTagMaskGated': 'IOReturn setNotifyTagMaskGated(uint32_t,void *,uint32_t)=0',
+    'setFrameInfoNotificationState': 'IOReturn setFrameInfoNotificationState(void *,bool)=0',
+    'doSwapInfoNotify': 'IOReturn doSwapInfoNotify(void *,const void *)=0',
+    'finfoSupportIOSharedQueue': 'bool finfoSupportIOSharedQueue()',
+    'notifyCrcReady': 'IOReturn notifyCrcReady(uint32_t)=0',
 }
 
 by_slot = {slot: name for name, slot in abi['methods'].items()}
@@ -115,6 +120,16 @@ for base, (name, suffix) in abi['names'].items():
     renames.append(f'#define {base} {name}\n')
 leaves = ' '.join(f'LEAF({i})' for i in abi['leaves'])
 PROTECTION_DEFINE = '#define NATIVE_LEGACY_PROTECTION_BITS 1\n' if 'protectionBits' in abi['methods'] else ''
+N = abi.get('notify')
+if N and 'swap_info_time' in D:
+    FRAME_INFO_BLOCK = (
+        '#define NATIVE_LEGACY_FRAME_INFO 1\n'
+        f"static constexpr unsigned kLegacyCurrentSwap={D['current']},kLegacySwapInfoTime={D['swap_info_time']};\n"
+        f"static constexpr unsigned kRequestDropReasons={R['drop_reasons']},kRequestSwapInfoA={R['swap_info_a']},kRequestSwapInfoB={R['swap_info_b']};\n"
+        f"static constexpr unsigned kNotifyAsyncReference={N['async_reference']},kNotifyMask={N['mask']},kNotifyLastTime={N['last_time']};\n"
+    )
+else:
+    FRAME_INFO_BLOCK = ''
 
 header = f'''// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Opaque ABI storage for the original V57AP iOS 27 (24A446) class, generated from {ABI_PATH.name}.
@@ -129,7 +144,7 @@ static constexpr unsigned kRequestRect0={R['rect0']},kRequestRect1={R['rect1']},
 #define NATIVE_LEGACY_LEAVES(LEAF) {leaves}
 #define NATIVE_LEGACY_DEFAULT_SURFACE 1
 #define NATIVE_LEGACY_CANCEL_SWAPS 1
-{PROTECTION_DEFINE}static constexpr unsigned kLegacyDefaultSurface={D['default_surface']};
+{PROTECTION_DEFINE}{FRAME_INFO_BLOCK}static constexpr unsigned kLegacyDefaultSurface={D['default_surface']};
 {''.join(renames)}class IOMobileFramebufferLegacy : public IOService {{
  OSDeclareAbstractStructors(IOMobileFramebufferLegacy)
  unsigned char originalPrivate[{abi['instance_size']}-sizeof(IOService)];

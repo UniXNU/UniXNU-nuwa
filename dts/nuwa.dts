@@ -30,6 +30,17 @@
         status = "okay";
     };
 
+    // Export /arm-io/disp0 metadata for libMobileGestalt SupportsPerseus (ProMotion/APT)
+    // and DeviceSupportsAlwaysOnTime (AOD).
+    // Custom compatible ensures stock AppleCLCD2 (disp0,t8150) never matches this node.
+    disp0 {
+        compatible = "qcom,nuwa-disp0-meta";
+        unixnu,adt-name = "disp0";
+        supports-apt = <1>;
+        always-on-time = <1>;
+        status = "okay";
+    };
+
     memory@80000000 {
         device_type = "memory";
         // Single contiguous XNU handoff window: 16 GiB slice 0x8c0004000..0xcc0004000

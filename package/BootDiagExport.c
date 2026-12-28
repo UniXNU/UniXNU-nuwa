@@ -19,6 +19,9 @@ extern bool fuxi_board_clock_monotonic_active(void) __attribute__((weak_import))
 extern int fuxi_board_clock_monotonic_usecs(uint64_t sample[2]) __attribute__((weak_import));
 extern int boot_reset_bootloader(char *text, unsigned cap) __attribute__((weak_import));
 extern int boot_reset_mark_bootloader(char *text, unsigned cap) __attribute__((weak_import));
+extern void qcom_dpu9_fuxi_debug_snapshot(uint32_t out[14]) __attribute__((weak_import));
+extern uint64_t qcom_dpu9_cmd_vblank_kernel_irq_count(void) __attribute__((weak_import));
+extern volatile uint64_t native_legacy_c2_stats[8] __attribute__((weak_import));
 
 static int unixnu_require_root(const struct sysctl_req *req) {
     if (!req->newptr) return 0;
@@ -205,3 +208,34 @@ static const char d_reboot_bootloader[] BDE_DC =
 SYSCTL_PROC(_hw, OID_AUTO, unixnu_reboot_bootloader,
             CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
             unixnu_reboot_bootloader, "I", d_reboot_bootloader);
+
+static int unixnu_promotion_diag SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    uint32_t snap[14] = {0};
+    if (&qcom_dpu9_fuxi_debug_snapshot) qcom_dpu9_fuxi_debug_snapshot(snap);
+    const uint64_t vb_irq = (&qcom_dpu9_cmd_vblank_kernel_irq_count)
+        ? qcom_dpu9_cmd_vblank_kernel_irq_count() : 0ULL;
+    unsigned promo = 0;
+    PE_parse_boot_argn("promotion", &promo, sizeof(promo));
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_continuous_time(), &ns);
+    char buf[256];
+    const uint64_t c0 = &native_legacy_c2_stats ? native_legacy_c2_stats[0] : 0ULL;
+    const uint64_t c1 = &native_legacy_c2_stats ? native_legacy_c2_stats[1] : 0ULL;
+    const uint64_t c3 = &native_legacy_c2_stats ? native_legacy_c2_stats[3] : 0ULL;
+    const uint64_t c5 = &native_legacy_c2_stats ? native_legacy_c2_stats[5] : 0ULL;
+    const uint64_t c6 = &native_legacy_c2_stats ? native_legacy_c2_stats[6] : 0ULL;
+    snprintf(buf, sizeof(buf),
+             "promo=%u presents=%u latches=%u fast=%u ar=0x%x te_cnt=%u te_en=%u cs=%u vb_irq=%llu ct_us=%llu c2=%llu,%llu,%llu,%llu,%llu",
+             promo, snap[9], snap[11], snap[10], snap[2], snap[3], snap[4], snap[5],
+             (unsigned long long)vb_irq, (unsigned long long)(ns / 1000ULL),
+             (unsigned long long)c0, (unsigned long long)c1, (unsigned long long)c3,
+             (unsigned long long)c5, (unsigned long long)c6);
+    return sysctl_handle_string(oidp, buf, sizeof(buf), req);
+}
+
+static const char d_promotion_diag[] BDE_DC =
+    "Read-only ProMotion and DPU9 scanout live counters";
+SYSCTL_PROC(_hw, OID_AUTO, unixnu_promotion_diag,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_promotion_diag, "A", d_promotion_diag);
