@@ -222,22 +222,21 @@ TELE_FILES: tuple[str, ...] = ('BackTele-IQTuning.plist', 'BackTele-ModuleConfig
 TELE_DEVICES: tuple[str, ...] = ('Back Telephoto Camera', 'Back Dual Camera', 'Back Triple Camera')
 TELE_SENSOR_ID = '0x0973'
 
-# com.qti.sensormodule.fuxi_{ofilm_ov13b10_ultra,semco_imx800_wide,semco_s5k3k1_tele}.bin: focal length in mm, and the
-# width in mm of the 4:3 readout (4000 px of 1.12 um, 8192 px of 1.0 um, 3648 px of 1.0 um).
+# com.qti.sensormodule.nuwa_{ofilm_s5kjn1_ultra,semco_imx989_wide,ofilm_s5kjn1_tele}.bin (OS3.0.312.0.WMBCNXM):
+# focal length in mm, and width in mm of the 4:3 readout (8160 px * 0.64 um, 8192 px * 1.6 um, 8160 px * 0.64 um).
 FUXI_LENSES: dict[str, tuple[float, float]] = {
-    'PortTypeBackSuperWide': (1.906, 4.480),
-    'PortTypeBack': (5.43, 8.192),
-    'PortTypeBackTelephoto': (7.06, 3.648),
+    'PortTypeBackSuperWide': (2.16, 5.2224),
+    'PortTypeBack': (7.79, 13.1072),
+    'PortTypeBackTelephoto': (10.0, 5.2224),
 }
-FUXI_TELE_MINIMUM_FOCUS_MM = 500  # minFocusDistance of the telephoto module
+FUXI_TELE_MINIMUM_FOCUS_MM = 100  # minFocusDistance of nuwa floating telephoto module (0.10 m)
 
-# CMCaptureGestalt values of the D83 (table 0x1e12308a0 of CMCapture) that differ from V57 because of the telephoto.
-# The focal length is the 35 mm equivalent Xiaomi gives for this camera. The 4K frame rates of the Bravo cameras stay
-# unset: the S5K3K1 reads 3648 pixels per line, so 4K60 runs on the wide pair.
+# CMCaptureGestalt values of the D83 (table 0x1e12308a0 of CMCapture) adapted for Xiaomi 13 Pro (nuwa).
+# Tele/Wide relative zoom from sensormodules: (10.0 / 5.2224) / (7.79 / 13.1072) = 3.2218x (75 mm equiv).
 TELE_GESTALT: dict[str, int | float] = {
     'CMGQRearFacingTelephotoCameraCapability': 1,
     'CMGQDeviceSupportsBravoCamera': 1,
-    'CMGQWideCameraToTelephotoCameraRelativeZoomFactor': 3.0,
+    'CMGQWideCameraToTelephotoCameraRelativeZoomFactor': 3.22,
     'CMGQAggregateDevicePhotoZoomFactor': 3000,
     'CMGQAggregateDeviceVideoZoomFactor': 1800,
     'CMGQRearFacingTeleCameraFocalLengthIn35mm': 75,
