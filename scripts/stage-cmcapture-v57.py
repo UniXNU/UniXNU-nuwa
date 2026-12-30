@@ -306,6 +306,23 @@ def transform_avcapture_session(data: dict) -> tuple[dict, dict[str, int]]:
     if not isinstance(devices, list):
         raise ValueError('AVCaptureSession.plist missing AVCaptureDevices list')
     _transform_device_tree(devices, stats)
+    # VIS Type 4 on UHD30/UHD60 selects IntermediateTap + back-end GVS, which on SM8550/V57 triggers
+    # GVSOverscanPredictor.m:380 (overscanAvailable <= 0), VideoStabilizationV2:6855 (digitalZoomFactor <= 0),
+    # full-frame blur, and 4K60 -16414 early termination. Type 2 keeps VIS enabled on PrimaryScaler+SecondaryScaler.
+    for dev in devices:
+        if not isinstance(dev, dict) or dev.get('uniqueName') != 'Back Camera':
+            continue
+        fmts = dev.get('MultiStream', {}).get('AVCaptureDeviceFormats', {})
+        if not isinstance(fmts, dict):
+            continue
+        for fmt_name in ('UHD30', 'UHD60'):
+            fmt = fmts.get(fmt_name)
+            if not isinstance(fmt, dict):
+                continue
+            for key in ('VideoStabilizationTypeOverrideForStandard', 'VideoStabilizationTypeOverrideForCinematic'):
+                if fmt.get(key) == 4:
+                    fmt[key] = 2
+                    stats['uhd_vis_type2_overrides'] = stats.get('uhd_vis_type2_overrides', 0) + 1
     return out, stats
 
 
@@ -689,7 +706,21 @@ def run_self_test() -> None:
                                         'HighPhotoQualitySupported': True,
                                     }
                                 },
-                            }
+                            },
+                            'UHD30': {
+                                'Width': 3840,
+                                'Height': 2160,
+                                'VideoStabilizationSupported': True,
+                                'VideoStabilizationTypeOverrideForStandard': 4,
+                                'VideoStabilizationTypeOverrideForCinematic': 4,
+                            },
+                            'UHD60': {
+                                'Width': 3840,
+                                'Height': 2160,
+                                'VideoStabilizationSupported': True,
+                                'VideoStabilizationTypeOverrideForStandard': 4,
+                                'VideoStabilizationTypeOverrideForCinematic': 4,
+                            },
                         },
                         'DepthDataFormats': {
                             'Common': {'DepthSupported': True},
@@ -767,6 +798,11 @@ def run_self_test() -> None:
         assert photo['SupportedDepthDataFormats'] == []
         assert photo['SWFRSupported'] is False and photo['ConfigureForSoftISPSupport'] is False
         assert avc['AVCaptureDevices'][0]['MultiStream']['DepthDataFormats']['Common']['DepthSupported'] is False
+        fmts = avc['AVCaptureDevices'][0]['MultiStream']['AVCaptureDeviceFormats']
+        for fn in ('UHD30', 'UHD60'):
+            assert fmts[fn]['VideoStabilizationSupported'] is True
+            assert fmts[fn]['VideoStabilizationTypeOverrideForStandard'] == 2
+            assert fmts[fn]['VideoStabilizationTypeOverrideForCinematic'] == 2
 
         cs = plistlib.loads((out / 'V57/CameraSetup.plist').read_bytes())
         tc = cs['TuningParameters']['Common']
