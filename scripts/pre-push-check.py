@@ -81,7 +81,8 @@ def check_configs():
     if len(cmdline) >= 1000:
         raise CheckFailure(f'board.toml kernel_args too long: {len(cmdline)} bytes (limit < 1000)')
     for required in ('vsync=120', 'dpu-scanout=2', 'dpu-ubwc=2', 'dpu-vblank=1',
-                     'audio=12', 'haptics=1', 'cam=0', 'promotion=1', 'cb_enable_aod=1',
+                     'audio=12', 'haptics=1', 'cam=1', 'camera-caps=1', 'h16-plat=0x61',
+                     'promotion=1', 'cb_enable_aod=1',
                      'cb_aod_force_live_updates=1', 'sensors=1', 'modem=1', 'aks=1', 'aks-data-identity=2'):
         if required not in kernel_args:
             raise CheckFailure(f'board.toml kernel_args missing required switch: {required}')
@@ -97,9 +98,10 @@ def check_configs():
     fixups = board['payload']['text_fixups']
     if len(fixups) > 32:
         raise CheckFailure('More text fixups than XNU can register')
+    # Match UniXNU scripts/unixnu/payload.py: 1 to 16 bytes, original and replacement of equal length.
     fixup_re = re.compile(
-        r'[A-Za-z0-9._-]{1,63},(?P<offset>[0-9a-fA-F]{1,16}),'
-        r'(?P<original>(?:[0-9a-fA-F]{8}){1,4}),(?P<replacement>[0-9a-fA-F]+)'
+        r'[A-Za-z0-9_.\-]{1,63},(?P<offset>[0-9a-fA-F]{1,16}),'
+        r'(?P<original>(?:[0-9a-fA-F]{2}){1,16}),(?P<replacement>(?:[0-9a-fA-F]{2}){1,16})'
     )
     for fx in fixups:
         match = fixup_re.fullmatch(fx)

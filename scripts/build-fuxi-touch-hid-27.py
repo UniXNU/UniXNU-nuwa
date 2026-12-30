@@ -532,7 +532,7 @@ def main():
                          str(cam_dir), str(cam_out / 'c'), '--tree', str(ROOT)], text=True).splitlines()
         if line.startswith('OBJ ')
     ]
-    cam_inc = ['-I', pkg, '-I', cam_dir / 'include', '-I', cam_dir / 'kernel', '-Wno-error', '-w']
+    cam_inc = ['-I', pkg, '-I', cam_dir / 'include', '-I', cam_dir / 'kernel', '-DQCOM_CAM_BOARD_NUWA=1', '-Wno-error', '-w']
     compile_from_record(cxx_rec, cam_dir / 'kernel/QcomCameraDarwin.cpp', cam_out / 'QcomCameraDarwin.o',
                         extra=cam_inc, is_cpp=True)
     compile_from_record(cxx_rec, cam_dir / 'kernel/FuxiAppleH16CamIn.cpp', cam_out / 'FuxiAppleH16CamIn.o',

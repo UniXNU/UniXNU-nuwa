@@ -95,7 +95,8 @@ def os_mount(image, work):
         except subprocess.CalledProcessError as exc:
             last_exc = exc
             out_txt = exc.output.decode('utf-8', 'replace') if isinstance(exc.output, bytes) else str(exc.output)
-            if attempt == 5 or ('busy' not in out_txt.lower() and 'temporarily unavailable' not in out_txt.lower()):
+            # hdiutil answers in the language of the machine
+            if attempt == 5 or not any(w in out_txt.lower() for w in ('busy', 'temporarily unavailable', '资源忙', '资源暂时不可用')):
                 raise SystemExit(f'hdiutil attach failed (attempt {attempt}): {out_txt}') from exc
             time.sleep(attempt)
     if attached is None:
@@ -270,6 +271,28 @@ def build_native_metal(target, pagesize, device, os_root=None):
             '--identifier', 'org.blu-sharky.NativeAdrenoMetal', bundle)
         run('codesign', '--verify', '--strict', bundle)
     return out_dir
+
+
+def build_camera_caps(device, work, pagesize):
+    stage = work / 'camera-caps'
+    lib_dir = stage / 'lib'
+    lib_dir.mkdir(parents=True, exist_ok=True)
+    dylib = lib_dir / 'libunixnu_camera_caps.dylib'
+    sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+    run('xcrun', 'clang',
+        '-target', 'arm64e-apple-ios27.0',
+        '-isysroot', sdk,
+        '-dynamiclib', '-O2', '-g0', '-fobjc-arc',
+        '-Wall', '-Wextra',
+        '-Wl,-not_for_dyld_shared_cache',
+        '-install_name', '/usr/lib/' + dylib.name,
+        str(device / 'package/fuxi-camera-caps.m'),
+        '-framework', 'Foundation',
+        '-o', str(dylib))
+    dylib.chmod(0o755)
+    run('codesign', '--force', '--sign', '-', '--pagesize', str(pagesize),
+        '--digest-algorithm', 'sha256', '--identifier', 'org.unixnu.fuxi.camera-caps', str(dylib))
+    return {'lib_dir': lib_dir, 'cdhash': verified_cdhash(dylib)}
 
 
 def build_apple_auth_store(device, work, pagesize, os_root=None):
@@ -661,8 +684,10 @@ def _runtime_fingerprint(request: dict, device: Path, tree: Path, pagesize: int,
         device / 'scripts/stage-video-firmware.py',
         device / 'scripts/stage-camera-firmware.py',
         device / 'scripts/stage-cmcapture-v57.py',
+        device / 'scripts/ipsw_remote.py',
         device / 'package/fuxi-logdump.m',
         device / 'package/fuxi-sh.m',
+        device / 'package/fuxi-camera-caps.m',
         device / 'package/unixnu-stagedapps.c',
         device / 'drivers/AppleAuthStore',
         device / 'drivers/QcomSdx70Baseband/userspace',
@@ -992,14 +1017,25 @@ def _build_with_mount(request, out, work, summary, pagesize, device, seed, data_
             if True:
                 run(sys.executable, device / 'scripts/stage-cmcapture-v57.py',
                     '--os-root', mount,
-                    '--output', cmcam)
+                    '--output', cmcam,
+                    '--tele-output', work / 'cmcapture-tele',
+                    '--tele-cache', device / '.cache/cmcapture-tele')
             cmcam_report = json.loads((cmcam / 'report.json').read_text())
             candidate = work / 'cmcapture-v57-addon.bin'
-            script('addon-add-dir.py', addon, candidate, 'cmcapture-v57', cmcam / 'V57')
+            script('addon-add-dir.py', addon, candidate, 'cmcapture-v57', cmcam / 'V57',
+                   'cmcapture-tele', work / 'cmcapture-tele/V57')
             addon = out / 'gpuaddon.bin'
             candidate.replace(addon)
             (out / 'cmcapture-v57.json').write_bytes((cmcam / 'report.json').read_bytes())
             summary['cmcapture_v57'] = cmcam_report
+
+            # Same capabilities for CameraUI (libunixnu_camera_caps.dylib).
+            caps = build_camera_caps(device, work, pagesize)
+            candidate = work / 'camera-caps-addon.bin'
+            script('addon-add-dir.py', addon, candidate, 'lib', caps['lib_dir'])
+            addon = out / 'gpuaddon.bin'
+            candidate.replace(addon)
+            summary['camera_caps'] = {'cdhash': caps['cdhash']}
 
         # 8. Owner trust cache (Apple IPSW trust caches + all NGPUADD2 executable & launchd-cache CDHashes).
         hashes = addon_hashes(

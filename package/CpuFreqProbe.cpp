@@ -48,6 +48,7 @@
 #include <string.h>
 #include "AppsSmmuLock.h"
 #include "CpuFreqSnapshot.h"
+#include "FuxiIcc.h"
 #include "QcomRpmh.h"
 #include "ShengPowerPolicy.h"
 #include "Sm8550Clpc.h"
@@ -551,8 +552,21 @@ uint32_t encodeBcmCmd(uint32_t voteX, uint32_t voteY, bool commit = true) {
     return cbit | valid | ((voteX & 0x3fffu) << 14) | (voteY & 0x3fffu);
 }
 
+struct fuxi_icc_path *gMemIccDdr = nullptr;
+struct fuxi_icc_path *gMemIccLlcc = nullptr;
+
 void initMemBcm() {
     if (!gMemBcmEnabled || gMemBcm.ready) return;
+    if (&fuxi_icc_get) {
+        gMemIccDdr = fuxi_icc_get("memlat-ddr", FUXI_ICC_MASTER_LLCC, FUXI_ICC_SLAVE_EBI1, FUXI_ICC_TAG_ACTIVE_ONLY);
+        gMemIccLlcc = fuxi_icc_get("memlat-llcc", FUXI_ICC_MASTER_APPSS_PROC, FUXI_ICC_SLAVE_LLCC, FUXI_ICC_TAG_ACTIVE_ONLY);
+        if (gMemIccDdr && gMemIccLlcc) {
+            gMemBcm.ready = true;
+            return;
+        }
+        if (gMemIccDdr) { fuxi_icc_put(gMemIccDdr); gMemIccDdr = nullptr; }
+        if (gMemIccLlcc) { fuxi_icc_put(gMemIccLlcc); gMemIccLlcc = nullptr; }
+    }
     IODeviceMemory *dbMem = IODeviceMemory::withRange(kCmdDbBase, kCmdDbSize);
     IOMemoryMap *dbMap = dbMem ? dbMem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
     if (dbMem) dbMem->release();
@@ -631,7 +645,21 @@ void reclaimMemBcmInFlight() {
 }
 
 bool sendMemBcmTier(uint32_t tier) {
-    if (!gMemBcm.ready || !gMemBcm.rscVa || tier > 2) return false;
+    if (!gMemBcm.ready || tier > 2) return false;
+    if (gMemIccDdr && gMemIccLlcc) {
+        static const uint32_t kTierKBps[3] CF_RO_CONST = {0u, 34400000u, 68800000u};
+        const uint32_t kBps = tier < 3 ? kTierKBps[tier] : kTierKBps[2];
+        if (&fuxi_icc_retry) fuxi_icc_retry();
+        const int e1 = fuxi_icc_set_bw(gMemIccDdr, 0u, kBps);
+        const int e2 = fuxi_icc_set_bw(gMemIccLlcc, 0u, kBps);
+        if (e1 == 0 && e2 == 0) {
+            gMemBcm.tier = tier;
+            ++gMemBcm.sends;
+            return true;
+        }
+        return false;
+    }
+    if (!gMemBcm.rscVa) return false;
     if (!sm8550_apps_smmu_lock || !sm8550_apps_smmu_unlock) return false;
     reclaimMemBcmInFlight();
     if (gMemBcm.inFlight) return false;
@@ -2020,6 +2048,7 @@ extern "C" void sheng_cpufreq_probe(void) {
     gBoostMaxMc = (int32_t)boostMaxC * 1000;
     gBoostResumeMc = (int32_t)boostResumeC * 1000;
     for (unsigned d = 0; d < 3; ++d) gBoostThermalLatched[d] = false;
+    if (&fuxi_icc_start) fuxi_icc_start();
     if (!mode || gLock) return;
     gLock = IOLockAlloc();
     if (!gLock) return;

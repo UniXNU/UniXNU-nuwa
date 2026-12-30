@@ -28,6 +28,9 @@ fuxi-jetpack-cache-sandbox.patch
 native-ptrauth-null-portability.patch
 nuwa-zone-map-va.patch
 fuxi-cmcapture-v57-overlay.patch
+fuxi-camera-caps-inject.patch
+fuxi-dcache-by-address.patch
+fuxi-perf-strip-dev-overhead.patch
 fuxi-ls-store-ready.patch
 nuwa-pmuv3-perfcontrol.patch
 nuwa-3cluster-topology.patch
