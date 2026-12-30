@@ -417,6 +417,13 @@ def tele_devices(sources: dict[str, Path], calibration: Path | None = None) -> l
         for key in ('synchronizedStreamsClientBaseZoomFactorsByPortType', 'synchronizedStreamsSwitchOverParameters',
                     'synchronizedStreamsSlaveFrameRates'):
             dev[key] = copy.deepcopy(ref[key])
+        # nuwa Tele/Wide optical ratio is 3.2218x (10.0 / 5.2224 vs 7.79 / 13.1072). D83's 6.0 / 3.0 client base
+        # zoom makes CameraUI crop Tele ~1.12x (165 px overcapture band). Using 6.4 / 3.2 (3.2x) keeps CameraUI
+        # switching cleanly to Tele (pri=1) and trims the Tele overcapture band to ~58 px (6.4436 stayed pri=0).
+        if 'PortTypeBackTelephoto' in dev['synchronizedStreamsClientBaseZoomFactorsByPortType']:
+            wide_client = dev['synchronizedStreamsClientBaseZoomFactorsByPortType'].get('PortTypeBack', 1.0)
+            dev['synchronizedStreamsClientBaseZoomFactorsByPortType']['PortTypeBackTelephoto'] = round(
+                wide_client * 3.2, 4)
         # The shift towards the next lens as a function of the zoom needs the calibrated position of every lens. The
         # devices of V57 do not use it.
         for key in ('parallaxMitigationBasedOnZoomFactorEnabled', 'minDistanceForBravoParallaxShift'):
