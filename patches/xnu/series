@@ -29,3 +29,6 @@ native-ptrauth-null-portability.patch
 nuwa-zone-map-va.patch
 fuxi-cmcapture-v57-overlay.patch
 fuxi-ls-store-ready.patch
+nuwa-pmuv3-perfcontrol.patch
+nuwa-3cluster-topology.patch
+nuwa-work-interval-ctl.patch

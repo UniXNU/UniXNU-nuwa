@@ -22,6 +22,11 @@ extern int boot_reset_mark_bootloader(char *text, unsigned cap) __attribute__((w
 extern void qcom_dpu9_fuxi_debug_snapshot(uint32_t out[14]) __attribute__((weak_import));
 extern uint64_t qcom_dpu9_cmd_vblank_kernel_irq_count(void) __attribute__((weak_import));
 extern volatile uint64_t native_legacy_c2_stats[8] __attribute__((weak_import));
+extern volatile uint32_t sheng_power_mode __attribute__((weak_import));
+extern volatile int32_t sheng_power_policy_stats[4] __attribute__((weak_import));
+extern void sheng_power_policy_set_mode(uint32_t mode, int from_userspace) __attribute__((weak_import));
+extern size_t sm8550_clpc_snapshot_text(char *out, size_t capacity) __attribute__((weak_import));
+extern size_t sheng_cpufreq_snapshot_text(char *out, size_t capacity) __attribute__((weak_import));
 /* TMP_CAMDBG */
 extern int qcom_camera_dbg_cmd(const char *cmd, char *out, uint32_t cap) __attribute__((weak_import));
 
@@ -241,6 +246,86 @@ static const char d_promotion_diag[] BDE_DC =
 SYSCTL_PROC(_hw, OID_AUTO, unixnu_promotion_diag,
             CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
             unixnu_promotion_diag, "A", d_promotion_diag);
+
+static int unixnu_power_mode SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    int value = &sheng_power_mode
+        ? (int)__atomic_load_n(&sheng_power_mode, __ATOMIC_ACQUIRE)
+        : 0;
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    if (value < 0 || value > 2) return EINVAL;
+    if (&sheng_power_policy_set_mode) {
+        sheng_power_policy_set_mode((uint32_t)value, 1);
+        return 0;
+    }
+    if (!&sheng_power_mode) return ENOTSUP;
+    __atomic_store_n(&sheng_power_mode, (uint32_t)value, __ATOMIC_RELEASE);
+    return 0;
+}
+
+static const char d_power_mode[] BDE_DC =
+    "Platform power mode (0=auto, 1=low_power, 2=high_power)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_power_mode,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_power_mode, "I", d_power_mode);
+
+static int unixnu_clpc_diag SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    char buf[2048];
+    size_t pos = 0;
+    buf[0] = '\0';
+
+    if (&sm8550_clpc_snapshot_text) {
+        (void)sm8550_clpc_snapshot_text(buf + pos, sizeof(buf) - pos);
+        buf[sizeof(buf) - 1] = '\0';
+        pos += strnlen(buf + pos, sizeof(buf) - 1 - pos);
+    }
+    if (pos == 0) {
+        const int n = snprintf(buf, sizeof(buf), "clpc=unavailable\n");
+        if (n > 0) pos = (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1;
+    } else if (pos < sizeof(buf) - 1 && buf[pos - 1] != '\n') {
+        buf[pos++] = '\n';
+        buf[pos] = '\0';
+    }
+
+    if (pos < sizeof(buf) - 1) {
+        const uint32_t pm = &sheng_power_mode
+            ? __atomic_load_n(&sheng_power_mode, __ATOMIC_ACQUIRE)
+            : 0u;
+        const int32_t s0 = &sheng_power_policy_stats
+            ? __atomic_load_n(&sheng_power_policy_stats[0], __ATOMIC_ACQUIRE) : 0;
+        const int32_t s1 = &sheng_power_policy_stats
+            ? __atomic_load_n(&sheng_power_policy_stats[1], __ATOMIC_ACQUIRE) : 0;
+        const int32_t s2 = &sheng_power_policy_stats
+            ? __atomic_load_n(&sheng_power_policy_stats[2], __ATOMIC_ACQUIRE) : 0;
+        const int32_t s3 = &sheng_power_policy_stats
+            ? __atomic_load_n(&sheng_power_policy_stats[3], __ATOMIC_ACQUIRE) : 0;
+        const int n = snprintf(buf + pos, sizeof(buf) - pos,
+                               "pm_policy mode=%u stage=%d cb=%d usr=%d ac=%d\n",
+                               pm, s0, s1, s2, s3);
+        if (n > 0) {
+            const size_t avail = sizeof(buf) - 1 - pos;
+            pos += (size_t)n < avail ? (size_t)n : avail;
+        }
+    }
+
+    if (&sheng_cpufreq_snapshot_text && pos < sizeof(buf) - 1) {
+        (void)sheng_cpufreq_snapshot_text(buf + pos, sizeof(buf) - pos);
+        buf[sizeof(buf) - 1] = '\0';
+        pos += strnlen(buf + pos, sizeof(buf) - 1 - pos);
+    }
+
+    return SYSCTL_OUT(req, buf, pos + 1);
+}
+
+static const char d_clpc_diag[] BDE_DC =
+    "Read-only SM8550 CLPC, power policy, and CPUFreq diagnostics";
+SYSCTL_PROC(_hw, OID_AUTO, unixnu_clpc_diag,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_clpc_diag, "A", d_clpc_diag);
 /* TMP_CAMDBG: temporary live camera MMIO/bisect debug sysctl (removed after bring-up) */
 static int unixnu_fuxi_cam_dbg SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)

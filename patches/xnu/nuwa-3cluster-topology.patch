@@ -1,0 +1,197 @@
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+index f71fc25..c75aa92 100644
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -1256,6 +1256,22 @@ ml_parse_cpu_topology(void)
+ 	err = SecureDTInitEntryIterator(entry, &iter);
+ 	assert(err == kSuccess);
+ 
++#if !HAS_CLUSTER && (MAX_CPU_CLUSTERS >= 3)
++	uint32_t edge_3cluster = 1;
++	PE_parse_boot_argn("edge-3cluster", &edge_3cluster, sizeof(edge_3cluster));
++	unsigned int dt_cpu_count = 0;
++	if (edge_3cluster != 0) {
++		OpaqueDTEntryIterator count_iter;
++		DTEntry count_child;
++		if (SecureDTInitEntryIterator(entry, &count_iter) == kSuccess) {
++			while (SecureDTIterateEntries(&count_iter, &count_child) == kSuccess) {
++				dt_cpu_count++;
++			}
++		}
++	}
++	const bool split_prime_cluster = (edge_3cluster != 0 && dt_cpu_count == 8);
++#endif
++
+ 	for (int i = 0; i <= MAX_CPU_CLUSTER_PHY_ID; i++) {
+ 		cluster_offsets[i] = -1;
+ 		cluster_phys_to_logical[i] = -1;
+@@ -1335,7 +1351,23 @@ ml_parse_cpu_topology(void)
+ #if HAS_CLUSTER
+ 		uint32_t phys_cluster_id = MPIDR_CLUSTER_ID(cpu->phys_id);
+ #else
+-		uint32_t phys_cluster_id = (cpu->cluster_type == CLUSTER_TYPE_P);
++		uint32_t phys_cluster_id = (cpu->cluster_type == CLUSTER_TYPE_P) ? 1U : 0U;
++#if MAX_CPU_CLUSTERS >= 3
++		/*
++		 * nuwa (SM8550): split the 3 hardware EPSS domains into 3 clusters while
++		 * keeping 2 CPU kinds (E + P, hw.nperflevels = 2):
++		 *   cluster 0 (E): cpu0..2 (A510)
++		 *   cluster 1 (P): cpu3..6 (Gold A715/A710)
++		 *   cluster 2 (P): cpu7    (Prime X3, reg 0x700)
++		 * Instant rollback via boot-arg edge-3cluster=0.
++		 */
++		if (split_prime_cluster &&
++		    cpu->cluster_type == CLUSTER_TYPE_P &&
++		    cpu->cpu_id == 7 &&
++		    cpu->phys_id == 0x700U) {
++			phys_cluster_id = 2U;
++		}
++#endif
+ #endif
+ 		assert(phys_cluster_id <= MAX_CPU_CLUSTER_PHY_ID);
+ 		cpu->cluster_id = ((cluster_phys_to_logical[phys_cluster_id] == -1) ?
+diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
+index 9f7062d..b328ba6 100644
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -1417,6 +1417,18 @@ volatile uint32_t sheng_edge_idle_beside_excess[2];
+ #define SHENG_EDGE_QUEUED_NONE  TH_BUCKET_SCHED_MAX
+ #define SHENG_EDGE_QUEUED_OWN   (TH_BUCKET_SCHED_MAX + 1)
+ volatile uint32_t sheng_edge_idle_beside_queued[2][TH_BUCKET_SCHED_MAX + 2];
++
++int nuwa_sched_num_clusters(void);
++int
++nuwa_sched_num_clusters(void)
++{
++#if __AMP__
++	if (sched_num_psets > 0 && sched_num_psets <= MAX_PSETS) {
++		return (int)sched_num_psets;
++	}
++#endif
++	return (int)ml_get_cluster_count();
++}
+ #endif /* CONFIG_SCHED_EDGE */
+ 
+ /*
+@@ -4994,7 +5006,7 @@ sched_edge_pset_peek_steal_possible(
+ 			if (sheng_edge_ep_bg_keep != 0 &&
+ 			    idle_pset->pset_type == PSET_AMP_P &&
+ 			    steal_from_pset->pset_type == PSET_AMP_E &&
+-			    silo_id != idle_pset->pset_id &&
++			    silo_id == (int)steal_from_pset->pset_id &&
+ 			    highest_populated_bucket >= TH_BUCKET_SHARE_UT &&
+ 			    pset_available_cpu_count(steal_from_pset) > 0 &&
+ 			    sheng_sched_has_active_gpu_render()) {
+@@ -5078,7 +5090,7 @@ sched_edge_pset_steal_thread(
+ 			if (sheng_edge_ep_bg_keep != 0 &&
+ 			    idle_pset->pset_type == PSET_AMP_P &&
+ 			    steal_from_pset->pset_type == PSET_AMP_E &&
+-			    silo_id != idle_pset->pset_id &&
++			    silo_id == (int)steal_from_pset->pset_id &&
+ 			    bucket >= TH_BUCKET_SHARE_UT &&
+ 			    pset_available_cpu_count(steal_from_pset) > 0 &&
+ 			    sheng_sched_has_active_gpu_render()) {
+@@ -5884,6 +5896,9 @@ sheng_edge_allow_gold_spill_to_e(processor_set_t p_pset, thread_t thread)
+ 	    !sheng_sched_has_active_gpu_render()) {
+ 		return false;
+ 	}
++	if ((p_pset->cpu_bitmask & (1ULL << 6)) == 0) {
++		return false;
++	}
+ 	const uint64_t rec_mask = os_atomic_load(&p_pset->recommended_bitmask, relaxed);
+ 	const int rec_cpus = bit_count(rec_mask);
+ 	if (rec_cpus <= 0 || rec_cpus > 4 || (rec_mask & (1ULL << 6)) != 0) {
+@@ -7004,10 +7019,22 @@ sched_edge_cpu_init_completed(void)
+ 				 * values when deciding to enforce performance islands for certain buckets.
+ 				 */
+ #endif /* CONFIG_SCHED_PERF_ISLANDS */
+-				if ((src_pset->pset_type == PSET_AMP_E) && (dst_pset->pset_type == PSET_AMP_P) &&
+-				    (bucket == PERMISSIVE_MIGRATION_BUCKET)) {
+-					/* sheng: the steal gate of the E -> P edge, see above */
+-					edge_config.sce_migration_allowed = 1;
++				if ((src_pset->pset_type == PSET_AMP_E) && (dst_pset->pset_type == PSET_AMP_P)) {
++					if (dst_pset->cpu_set_count == 1) {
++						/*
++						 * nuwa 3-cluster: keep E-preferred FG..BG work off the single Prime X3 core.
++						 * Keep FIXPRI transitive with E(0)->Gold(1)->Prime(2) so sched_edge_config_verify()
++						 * passes; no thread group defaults to E for FIXPRI.
++						 */
++						if (bucket == PERMISSIVE_MIGRATION_BUCKET) {
++							edge_config.sce_migration_allowed = 1;
++						} else {
++							edge_config = no_spill;
++						}
++					} else if (bucket == PERMISSIVE_MIGRATION_BUCKET) {
++						/* sheng: the steal gate of the E -> P edge, see above */
++						edge_config.sce_migration_allowed = 1;
++					}
+ 				}
+ 				sched_edge_config_set(src_pset_id, dst_pset_id, bucket, edge_config);
+ 				if (edge_config.sce_migration_allowed) {
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+index 167c93b..bb3be0d 100644
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -468,24 +468,23 @@ sched_pick_idle_cpu(processor_set_t pset, uint64_t map, int last_chosen, bool us
+ 		const bool low_power = __atomic_load_n(&sheng_sched_low_power, __ATOMIC_RELAXED) != 0 &&
+ 		    thread->sched_pri <= BASEPRI_DEFAULT;
+ 		const bool avoid_prime = (role == 0u) || low_power || sheng_prime_reserved_for_render(pset, thread, role);
+-		if (!avoid_prime) {
+-			if ((map & prime_bit) != 0) {
+-				return sheng_edge_prime_cpu;
+-			}
+-		} else if ((map & ~prime_bit) != 0) {
+-			/* Keep idle Prime X3 clear for active GPU render (or FG/critical when idle) when Gold is idle;
+-			 * steer WindowServer (role == 2) onto A715 (cpu3-4) ahead of A710 (cpu5). */
++		if (!avoid_prime && (map & prime_bit) != 0) {
++			return sheng_edge_prime_cpu;
++		}
++		if (avoid_prime && (map & ~prime_bit) != 0) {
++			/* Keep idle Prime X3 clear for active GPU render (or FG/critical when idle) when Gold is idle. */
+ 			map &= ~prime_bit;
+-			if (role == 2u) {
+-				const uint64_t a715_map = map & ((1ULL << 3) | (1ULL << 4));
+-				if (a715_map != 0) {
+-					map = a715_map;
+-				}
+-			} else if (low_power) {
+-				const uint64_t a710_map = map & ((1ULL << 5) | (1ULL << 6));
+-				if (a710_map != 0) {
+-					map = a710_map;
+-				}
++		}
++		/* On Gold (cpu3-6), steer WindowServer (role == 2) onto A715 (cpu3-4) and low-power onto A710 (cpu5-6). */
++		if (role == 2u) {
++			const uint64_t a715_map = map & ((1ULL << 3) | (1ULL << 4));
++			if (a715_map != 0) {
++				map = a715_map;
++			}
++		} else if (low_power) {
++			const uint64_t a710_map = map & ((1ULL << 5) | (1ULL << 6));
++			if (a710_map != 0) {
++				map = a710_map;
+ 			}
+ 		}
+ 	}
+@@ -5713,7 +5712,7 @@ choose_processor(
+ 			    || (pset_has_prime && cpri == lowest_priority && lp_processor != PROCESSOR_NULL &&
+ 			        ((thread_prime_role == 0u &&
+ 			          lp_processor->cpu_id == sheng_edge_prime_cpu && cpuid != sheng_edge_prime_cpu) ||
+-			         (prime_reserved && thread_prime_role == 2u &&
++			         ((prime_reserved || (pset->cpu_bitmask & prime_bit) == 0) && thread_prime_role == 2u &&
+ 			          (cpuid == 3 || cpuid == 4) &&
+ 			          lp_processor->cpu_id != 3 && lp_processor->cpu_id != 4)))
+ #endif
+diff --git a/pexpert/pexpert/arm64/board_config.h b/pexpert/pexpert/arm64/board_config.h
+index ae62695..4cdd365 100644
+--- a/pexpert/pexpert/arm64/board_config.h
++++ b/pexpert/pexpert/arm64/board_config.h
+@@ -309,7 +309,7 @@
+ 
+ #define MAX_L2_CLINE                   6
+ #define MAX_CPUS                       16
+-#define MAX_CPU_CLUSTERS               2
++#define MAX_CPU_CLUSTERS               3
+ 
+ #define CORE_NCTRS                     8 /* Placeholder; KPC is not enabled for this target */
+ #endif  /* ARM64_BOARD_CONFIG_BCM2837 */

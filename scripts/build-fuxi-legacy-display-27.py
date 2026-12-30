@@ -340,6 +340,7 @@ gpu_probe_source = pkg / 'GpuPowerProbe.cpp'
 thermal_probe_source = pkg / 'ThermalProbe.cpp'
 thermal_level_source = pkg / 'ThermalLevel.cpp'
 cpufreq_probe_source = pkg / 'CpuFreqProbe.cpp'
+sm8550_clpc_source = pkg / 'Sm8550Clpc.cpp'
 
 compile_cpp(source, OUT / 'LegacyDisplayProbe.o', extra=['-I', str(pkg)])
 
@@ -477,6 +478,11 @@ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
      '--globalize-symbol=__GLOBAL__sub_I_ThermalLevel.cpp',
      OUT / 'ThermalLevel.o', thermal_level_late])
 compile_cpp(cpufreq_probe_source, OUT / 'CpuFreqProbe.o', extra=['-I', str(pkg)])
+compile_cpp(sm8550_clpc_source, OUT / 'Sm8550Clpc.o', extra=['-I', str(pkg)])
+sm8550_clpc_late = OUT / 'Sm8550Clpc.late.o'
+run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+     '--globalize-symbol=__GLOBAL__sub_I_Sm8550Clpc.cpp',
+     OUT / 'Sm8550Clpc.o', sm8550_clpc_late])
 compile_cpp(gpu_probe_source, OUT / 'GpuPowerProbe.o', extra=[
     '-I', str(pkg),
     '-I', str(ROOT / 'drivers/Adreno740'),
@@ -568,7 +574,7 @@ archive = OUT / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)
 run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'original-addresses.o',
      OUT / 'LegacyDisplayProbe.o', OUT / 'LegacyDisplaySupport27.o', OUT / 'BoardClock.o',
-     OUT / 'ThermalProbe.o', thermal_level_late, OUT / 'CpuFreqProbe.o', OUT / 'GpuPowerProbe.o',
+     OUT / 'ThermalProbe.o', thermal_level_late, OUT / 'CpuFreqProbe.o', sm8550_clpc_late, OUT / 'GpuPowerProbe.o',
      gop_late, OUT / 'KeyStoreProbe.o', keyevents_late,
      aes_late, AES_OUT / 'aes-bindings.o', AES_OUT / 'aes-addresses.o', AES_OUT / 'SoftwareAesProbe.o',
      netstack_late])
@@ -606,6 +612,9 @@ sources = [
     pkg / 'ThermalPolicy.h',
     pkg / 'CpuFreqSnapshot.h',
     pkg / 'ShengPowerPolicy.h',
+    pkg / 'Sm8550ClpcPolicy.h',
+    pkg / 'Sm8550Clpc.h',
+    sm8550_clpc_source,
     cpufreq_probe_source,
     gpu_probe_source,
     pkg / 'GpuPowerBoard.h',

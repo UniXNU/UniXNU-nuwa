@@ -319,6 +319,7 @@ def check_host_tests():
             run_cmd([exe])
         cpp_tests = [
             ('gpu_dcvs_policy_host', [tests_dir / 'gpu_dcvs_policy_host.cpp'], ['-I', pkg]),
+            ('sm8550_clpc_host', [tests_dir / 'sm8550_clpc_host.cpp'], ['-I', pkg]),
             ('wifi_protocol_host', [tests_dir / 'wifi_protocol_host.cpp'], ['-I', pkg]),
             ('wifi_state_machine_host', [tests_dir / 'wifi_state_machine_host.cpp'], ['-I', pkg]),
             ('wifi_awdl_host', [tests_dir / 'wifi_awdl_host.cpp'], ['-I', pkg, '-I', tests_dir / 'awdl_stub']),

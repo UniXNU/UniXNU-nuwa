@@ -1,0 +1,291 @@
+diff --git a/osfmk/arm/machine_routines_common.c b/osfmk/arm/machine_routines_common.c
+--- a/osfmk/arm/machine_routines_common.c
++++ b/osfmk/arm/machine_routines_common.c
+@@ -234,7 +234,11 @@ sched_perfcontrol_register_callbacks(sched_perfcontrol_callbacks_t callbacks, un
+ 		}
+ 
+ 		if (callbacks->version >= SCHED_PERFCONTROL_CALLBACKS_VERSION_10) {
+-			sched_perfcontrol_running_timer_expire = callbacks->running_timer_expire;
++			if (callbacks->running_timer_expire != NULL) {
++				sched_perfcontrol_running_timer_expire = callbacks->running_timer_expire;
++			} else {
++				sched_perfcontrol_running_timer_expire = sched_perfcontrol_running_timer_expire_default;
++			}
+ 		}
+ 
+ 		if (callbacks->version >= SCHED_PERFCONTROL_CALLBACKS_VERSION_7) {
+@@ -310,10 +314,12 @@ sched_perfcontrol_register_callbacks(sched_perfcontrol_callbacks_t callbacks, un
+ 		sched_perfcontrol_max_runnable_latency = sched_perfcontrol_max_runnable_latency_default;
+ 		sched_perfcontrol_work_interval_notify = sched_perfcontrol_work_interval_notify_default;
+ 		sched_perfcontrol_work_interval_ctl = sched_perfcontrol_work_interval_ctl_default;
++		sched_perfcontrol_deadline_passed = sched_perfcontrol_deadline_passed_default;
+ 		sched_perfcontrol_csw = sched_perfcontrol_csw_default;
+ 		sched_perfcontrol_state_update = sched_perfcontrol_state_update_default;
+ 		sched_perfcontrol_thread_group_blocked = sched_perfcontrol_thread_group_blocked_default;
+ 		sched_perfcontrol_thread_group_unblocked = sched_perfcontrol_thread_group_unblocked_default;
++		sched_perfcontrol_running_timer_expire = sched_perfcontrol_running_timer_expire_default;
+ 	}
+ }
+ 
+@@ -336,6 +342,10 @@ machine_switch_populate_perfcontrol_thread_data(struct perfcontrol_thread_data *
+ 	data->perfctl_state = FIND_PERFCONTROL_STATE(thread);
+ }
+ 
++#if !CONFIG_CPU_COUNTERS && defined(__arm64__)
++extern void nuwa_pmuv3_read_current(uint64_t *cycles_out, uint64_t *instrs_out);
++#endif
++
+ static void
+ machine_switch_populate_perfcontrol_cpu_counters(struct perfcontrol_cpu_counters *cpu_counters)
+ {
+@@ -344,7 +354,11 @@ machine_switch_populate_perfcontrol_cpu_counters(struct perfcontrol_cpu_counters
+ 	cpu_counters->instructions = counts.instrs;
+ 	cpu_counters->cycles = counts.cycles;
+ #else /* CONFIG_CPU_COUNTERS */
++#if defined(__arm64__)
++	nuwa_pmuv3_read_current(&cpu_counters->cycles, &cpu_counters->instructions);
++#else
+ 	*cpu_counters = (struct perfcontrol_cpu_counters){ 0 };
++#endif
+ #endif /* !CONFIG_CPU_COUNTERS */
+ }
+ 
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -153,6 +153,204 @@ sheng_idle_migrate_timers(void)
+ 	}
+ 	return FALSE;
+ }
++
++/*
++ * nuwa: self-contained, hypervisor-safe ARMv8.2+ PMUv3 per-CPU counter helper.
++ * Keeps CONFIG_CPU_COUNTERS=0 so Apple private S3_1_C15_* CPMU MSRs remain off,
++ * while feeding monotonic 64-bit cycle/instruction counters into XNU's
++ * sched_perfcontrol_csw() callback via nuwa_pmuv3_read_current().
++ * Kill-switch boot-arg: arm64-pmuv3=0 (default 1).
++ */
++struct nuwa_pmuv3_cpu_state {
++	uint64_t total_cycles;
++	uint64_t total_instrs;
++	uint64_t last_cycles;
++	uint64_t last_instrs;
++	uint32_t initialized;
++	uint32_t has_ev0;
++	uint32_t has_lp;
++	uint32_t resets;
++} __attribute__((aligned(64)));
++
++static struct nuwa_pmuv3_cpu_state nuwa_pmuv3_cpus[MAX_CPUS];
++static _Atomic uint32_t nuwa_pmuv3_bootarg_state = 0; /* 0=uninit, 1=parsing, 2=done */
++static uint32_t nuwa_pmuv3_enabled = 1;
++
++/* [0]=enabled_cpus_mask, [1]=pmuver, [2]=ev_count_n, [3]=total_resets */
++volatile uint32_t nuwa_pmuv3_status[4];
++
++void nuwa_pmuv3_cpu_init(void);
++void nuwa_pmuv3_read_current(uint64_t *cycles_out, uint64_t *instrs_out);
++void nuwa_pmuv3_snapshot_cpu(int cpu, uint64_t *cycles_out, uint64_t *instrs_out);
++
++static inline void
++nuwa_pmuv3_fold_locked(struct nuwa_pmuv3_cpu_state *st)
++{
++	uint64_t raw_c = 0;
++	uint64_t raw_i = 0;
++	uint32_t has_ev0 = st->has_ev0;
++
++	__asm__ volatile ("mrs %0, pmccntr_el0" : "=r" (raw_c));
++	if (has_ev0) {
++		__asm__ volatile ("mrs %0, pmevcntr0_el0" : "=r" (raw_i));
++	}
++
++	uint64_t dc = raw_c - st->last_cycles;
++	uint64_t di = 0ULL;
++	if (has_ev0) {
++		di = st->has_lp ? (raw_i - st->last_instrs)
++		                : ((raw_i - st->last_instrs) & 0xFFFFFFFFULL);
++	}
++
++	st->last_cycles = raw_c;
++	st->last_instrs = raw_i;
++	os_atomic_store(&st->total_cycles, st->total_cycles + dc, relaxed);
++	os_atomic_store(&st->total_instrs, st->total_instrs + di, relaxed);
++}
++
++void
++nuwa_pmuv3_cpu_init(void)
++{
++	uint32_t bstate = os_atomic_load(&nuwa_pmuv3_bootarg_state, acquire);
++	if (bstate != 2U) {
++		if (os_atomic_cmpxchg(&nuwa_pmuv3_bootarg_state, 0U, 1U, acq_rel)) {
++			uint32_t val = 1U;
++			if (PE_parse_boot_argn("arm64-pmuv3", &val, sizeof(val))) {
++				nuwa_pmuv3_enabled = (val != 0U) ? 1U : 0U;
++			}
++			os_atomic_store(&nuwa_pmuv3_bootarg_state, 2U, release);
++		} else {
++			while (os_atomic_load(&nuwa_pmuv3_bootarg_state, acquire) != 2U) {
++				__builtin_arm_yield();
++			}
++		}
++	}
++
++	if (!nuwa_pmuv3_enabled) {
++		return;
++	}
++
++	int cpu = cpu_number();
++	if (cpu < 0 || cpu >= MAX_CPUS) {
++		return;
++	}
++
++	uint64_t dfr0 = 0;
++	__asm__ volatile ("mrs %0, id_aa64dfr0_el1" : "=r" (dfr0));
++	uint32_t pmuver = (uint32_t)((dfr0 >> 8) & 0xFU);
++	if (pmuver < 1U || pmuver == 0xFU) {
++		return;
++	}
++
++	uint64_t mask_all = 0xFFFFFFFFULL;
++	__asm__ volatile (
++		"msr pmcr_el0, xzr\n"
++		"isb\n"
++		"msr pmintenclr_el1, %0\n"
++		"msr pmovsclr_el0, %0\n"
++		"msr pmuserenr_el0, xzr\n"
++		"msr pmcntenclr_el0, %0\n"
++		:: "r" (mask_all) : "memory"
++	);
++
++	uint64_t pmcr = 0;
++	__asm__ volatile ("mrs %0, pmcr_el0" : "=r" (pmcr));
++	uint32_t n = (uint32_t)((pmcr >> 11) & 0x1FU);
++	uint32_t has_ev0 = (n >= 1U) ? 1U : 0U;
++	uint32_t has_lp = (pmuver >= 6U) ? 1U : 0U;
++
++	__asm__ volatile ("msr pmccfiltr_el0, xzr" ::: "memory");
++	if (has_ev0) {
++		uint64_t evtyper0 = 0x08ULL; /* INST_RETIRED, EL0+EL1, exclude EL2 */
++		__asm__ volatile (
++			"msr pmevtyper0_el0, %0\n"
++			"msr pmevcntr0_el0, xzr\n"
++			:: "r" (evtyper0) : "memory"
++		);
++	}
++
++	uint64_t cntenset = (1ULL << 31) | (has_ev0 ? 1ULL : 0ULL);
++	uint64_t pmcr_en = (1ULL << 0) | (1ULL << 6) | (has_lp ? (1ULL << 7) : 0ULL);
++	__asm__ volatile (
++		"msr pmccntr_el0, xzr\n"
++		"msr pmcntenset_el0, %0\n"
++		"msr pmcr_el0, %1\n"
++		"isb\n"
++		:: "r" (cntenset), "r" (pmcr_en) : "memory"
++	);
++
++	struct nuwa_pmuv3_cpu_state *st = &nuwa_pmuv3_cpus[cpu];
++	st->last_cycles = 0;
++	st->last_instrs = 0;
++	st->has_ev0 = has_ev0;
++	st->has_lp = has_lp;
++	st->resets++;
++	os_atomic_store(&st->initialized, 1U, release);
++
++	if (cpu < 32) {
++		os_atomic_or(__DEVOLATILE(uint32_t *, &nuwa_pmuv3_status[0]), (1U << (unsigned int)cpu), relaxed);
++	}
++	os_atomic_store(__DEVOLATILE(uint32_t *, &nuwa_pmuv3_status[1]), pmuver, relaxed);
++	os_atomic_store(__DEVOLATILE(uint32_t *, &nuwa_pmuv3_status[2]), n, relaxed);
++	os_atomic_inc(__DEVOLATILE(uint32_t *, &nuwa_pmuv3_status[3]), relaxed);
++}
++
++void
++nuwa_pmuv3_read_current(uint64_t *cycles_out, uint64_t *instrs_out)
++{
++	uint64_t cycles = 0;
++	uint64_t instrs = 0;
++	boolean_t prev = ml_set_interrupts_enabled(FALSE);
++	int cpu = cpu_number();
++
++	if (cpu >= 0 && cpu < MAX_CPUS) {
++		struct nuwa_pmuv3_cpu_state *st = &nuwa_pmuv3_cpus[cpu];
++		if (os_atomic_load(&st->initialized, acquire) != 0U) {
++			nuwa_pmuv3_fold_locked(st);
++			cycles = st->total_cycles;
++			instrs = st->total_instrs;
++		}
++	}
++
++	ml_set_interrupts_enabled(prev);
++	if (cycles_out != NULL) {
++		*cycles_out = cycles;
++	}
++	if (instrs_out != NULL) {
++		*instrs_out = instrs;
++	}
++}
++
++void
++nuwa_pmuv3_snapshot_cpu(int cpu, uint64_t *cycles_out, uint64_t *instrs_out)
++{
++	uint64_t cycles = 0;
++	uint64_t instrs = 0;
++
++	if (cpu >= 0 && cpu < MAX_CPUS) {
++		boolean_t prev = ml_set_interrupts_enabled(FALSE);
++		struct nuwa_pmuv3_cpu_state *st = &nuwa_pmuv3_cpus[cpu];
++		if (cpu == cpu_number()) {
++			if (os_atomic_load(&st->initialized, acquire) != 0U) {
++				nuwa_pmuv3_fold_locked(st);
++				cycles = st->total_cycles;
++				instrs = st->total_instrs;
++			}
++		} else if (os_atomic_load(&st->initialized, acquire) != 0U) {
++			cycles = os_atomic_load(&st->total_cycles, relaxed);
++			instrs = os_atomic_load(&st->total_instrs, relaxed);
++		}
++		ml_set_interrupts_enabled(prev);
++	}
++
++	if (cycles_out != NULL) {
++		*cycles_out = cycles;
++	}
++	if (instrs_out != NULL) {
++		*instrs_out = instrs;
++	}
++}
++
+ extern void arm64_force_wfi_clock_gate(void);
+ #if defined(APPLETYPHOON)
+ // <rdar://problem/15827409>
+@@ -662,6 +860,13 @@ cpu_idle(void)
+ 		typhoon_prepare_for_wfi();
+ #endif
+ 		__builtin_arm_dsb(DSB_SY);
++		{
++			int pmu_cpu = cpu_data_ptr->cpu_number;
++			if (pmu_cpu >= 0 && pmu_cpu < MAX_CPUS &&
++			    os_atomic_load(&nuwa_pmuv3_cpus[pmu_cpu].initialized, acquire) != 0U) {
++				nuwa_pmuv3_fold_locked(&nuwa_pmuv3_cpus[pmu_cpu]);
++			}
++		}
+ 		boolean_t idle_handled = FALSE;
+ 		if (arm64_platform_idle_enter_hook != NULL) {
+ 			boolean_t no_local_timer = (cpu_data_ptr != &BootCpuData &&
+@@ -733,6 +938,7 @@ cpu_idle_exit(boolean_t from_reset)
+ 		if (arm64_platform_idle_resume_hook != NULL) {
+ 			arm64_platform_idle_resume_hook(cpu_data_ptr->cpu_id);
+ 		}
++		nuwa_pmuv3_cpu_init();
+ 	}
+ 
+ #if CONFIG_CPU_COUNTERS
+@@ -829,6 +1035,8 @@ cpu_init(void)
+ 	 * if necessary.
+ 	 */
+ 	cpc_cpu_transition(CPC_CPU_ONLINE, cdp);
++#else /* !CONFIG_CPU_COUNTERS */
++	nuwa_pmuv3_cpu_init();
+ #endif /* CONFIG_CPU_COUNTERS */
+ }
+ 
