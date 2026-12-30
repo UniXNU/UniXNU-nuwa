@@ -252,6 +252,7 @@ kernel_args = [
   "dpu-ubwc=2",
   "dpu-vblank=1",
   "vsync=120",
+  "fb-attributes=0",
   "promotion=1",
   "cb_enable_aod=1",
   "cb_aod_force_live_updates=1",
