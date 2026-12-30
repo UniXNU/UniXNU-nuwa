@@ -175,8 +175,13 @@ def addon_hashes(path, work, system_executables=None):
 # CoreAnimation writes tone mapped HDR video to 'w30r' on a device without Apple's HDR hardware. The DPU cannot scan that format out and the GPU
 # driver converts it on the CPU. The option selects 'l10r' (0x6c313072), 10-bit RGB that both take as it is; QuartzCore keeps the float it
 # parses and reads its bits as the format code.
+# NM_V2_WS_INLINE_COMMIT=1 avoids the backboardd Video-mode deadlock observed with 'l10r' (_hasShadowAtCommit==NO triggers
+# commit:32170 -> waitUntilScheduled alongside QuartzCore waitUntilScheduled while _rtSubmitExecutor sits idle).
 OS_JOB_ENVIRONMENT = {
-    'com.apple.backboardd': {'CA_HDR_OUTPUT_PIXEL_FORMAT': '%.9g' % struct.unpack('<f', struct.pack('>4s', b'l10r')[::-1])[0]},
+    'com.apple.backboardd': {
+        'CA_HDR_OUTPUT_PIXEL_FORMAT': '%.9g' % struct.unpack('<f', struct.pack('>4s', b'l10r')[::-1])[0],
+        'NM_V2_WS_INLINE_COMMIT': '1',
+    },
 }
 
 
