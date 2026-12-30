@@ -37,9 +37,10 @@ for the devices and the tuning, the iPhone 15 Pro (D83, 3x telephoto with one 12
 switch-over rules and the sensor limits. Lens data are those of the Xiaomi 13 sensor modules.
 
 --camera-calibration DIR takes the magnification of the lenses from the factory calibration of one phone
-(com.xiaomi.dcal.wu.bin and com.xiaomi.dcal.wt3.bin of its persist partition). The staged overlay then belongs to that
-phone. With --patch-session IN OUT only the AVCaptureSession.plist of an overlay is rewritten; the result goes to
-/private/var/ngpu/cmcapture-tele or cmcapture-v57 of the phone and never to the repository.
+(com.xiaomi.dcal.wu.bin and com.xiaomi.dcal.wt.bin / wt3.bin, falling back to com.xiaomi.dcal.wt.golden on nuwa when
+persist lacks wt.bin). The staged overlay then belongs to that phone. With --patch-session IN OUT only the
+AVCaptureSession.plist of an overlay is rewritten; the result goes to /private/var/ngpu/cmcapture-tele or
+cmcapture-v57 of the phone and never to the repository.
 """
 import argparse
 from collections import Counter
@@ -327,17 +328,30 @@ def decode_calibration(blob: bytes) -> bytes:
     raise ValueError('no dual camera calibration in the file')
 
 
+def _find_calibration_file(directory: Path, names: tuple[str, ...]) -> Path:
+    for name in names:
+        cand = directory / name
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError(f"{directory}: none of {', '.join(names)} found")
+
+
 def calibrated_zoom_factors(directory: Path) -> dict[str, float]:
     """Magnification relative to the ultra wide: ratio of the focal lengths, all counted in images of 2000 x 1500 pixels
-    that hold the whole 4:3 readout. The first camera of the pairs is the wide (wu) and the telephoto (wt3)."""
+    that hold the whole 4:3 readout. The first camera of the pairs is the wide (wu) and the telephoto (wt/wt3)."""
+    sources = {
+        'wu': _find_calibration_file(directory, ('com.xiaomi.dcal.wu.bin', 'com.xiaomi.dcal.wu.golden')),
+        'wt': _find_calibration_file(
+            directory, ('com.xiaomi.dcal.wt.bin', 'com.xiaomi.dcal.wt3.bin', 'com.xiaomi.dcal.wt.golden')),
+    }
     focal = {}
-    for pair in ('wu', 'wt3'):
-        plain = decode_calibration((directory / f'com.xiaomi.dcal.{pair}.bin').read_bytes())
+    for pair, path in sources.items():
+        plain = decode_calibration(path.read_bytes())
         if struct.unpack_from('<2H', plain, 0xE9) != (2000, 1500):
-            raise ValueError(f'{pair}: unexpected image size')
+            raise ValueError(f'{path.name}: unexpected image size')
         focal[pair] = struct.unpack_from('<d', plain, 0xED)[0] / struct.unpack_from('<d', plain, 0x115)[0]
     factors = {'PortTypeBackSuperWide': 1.0, 'PortTypeBack': focal['wu'],
-               'PortTypeBackTelephoto': focal['wu'] * focal['wt3']}
+               'PortTypeBackTelephoto': focal['wu'] * focal['wt']}
     for port, nominal in fuxi_zoom_factors(list(FUXI_LENSES)).items():
         if abs(factors[port] / nominal - 1.0) > 0.08:
             raise ValueError(f'{port}: calibration and lens data differ by more than 8 percent')
@@ -781,7 +795,7 @@ def main() -> None:
     parser.add_argument('--tele-output', type=Path, help='Output staging directory of the overlay with the telephoto')
     parser.add_argument('--tele-cache', type=Path, help='Directory for the official files of --tele-output')
     parser.add_argument('--camera-calibration', type=Path,
-                        help='Directory with com.xiaomi.dcal.wu.bin and com.xiaomi.dcal.wt3.bin of the phone')
+                        help='Directory with com.xiaomi.dcal.wu.bin and com.xiaomi.dcal.{wt,wt3}.bin (or wt.golden)')
     parser.add_argument('--patch-session', type=Path, nargs=2, metavar=('IN', 'OUT'),
                         help='Write the AVCaptureSession.plist IN with the values of --camera-calibration to OUT')
     parser.add_argument('--no-plutil', action='store_true', help='Serialize via Python plistlib binary')
