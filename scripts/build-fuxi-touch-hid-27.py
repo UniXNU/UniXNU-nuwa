@@ -166,7 +166,7 @@ def compile_from_record(rec, src, dst, extra=(), is_cpp=True, emit_asm=False, fo
             i += 1
         elif value == '-Xclang' and i + 1 < len(args) and args[i + 1].startswith('-W'):
             i += 1
-        elif not value.startswith('-W'):
+        elif not value.startswith('-W') and not value.startswith('-fsanitize'):
             cmd.append(value)
         i += 1
     cmd += ['-Oz', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-mgeneral-regs-only']

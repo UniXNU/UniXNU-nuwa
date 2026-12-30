@@ -71,7 +71,7 @@ for source in sources:
             i += 1
         elif value == '-Xclang' and recipe['arguments'][i + 1].startswith('-W'):
             i += 1
-        elif not value.startswith('-W') and value not in ('-MD', '-MP'):
+        elif not value.startswith('-W') and value not in ('-MD', '-MP') and not value.startswith('-fsanitize'):
             command.append(value)
         i += 1
     command += [

@@ -39,7 +39,7 @@ for source in sources:
             i += 1
         elif value == '-Xclang' and args[i + 1].startswith('-W'):
             i += 1
-        elif not value.startswith('-W'):
+        elif not value.startswith('-W') and not value.startswith('-fsanitize'):
             cmd.append(value)
         i += 1
     cmd += [
