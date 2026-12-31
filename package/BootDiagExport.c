@@ -205,6 +205,42 @@ static int unixnu_icc SYSCTL_HANDLER_ARGS {
     return error;
 }
 
+static int unixnu_int_control(struct sysctl_oid *oidp, struct sysctl_req *req, int (*control)(int, int)) {
+    int value = control(0, 0);
+    const int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error || !req->newptr) return error;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    switch (control(1, value)) {
+    case 0: return 0;
+    case -1: return ENOTSUP;
+    case -2: return EINVAL;
+    case -3: return EBUSY;
+    case -4: return EAGAIN;
+    default: return EIO;
+    }
+}
+
+extern int fuxi_icc_enable_client(const char *client, int enable) __attribute__((weak_import));
+static int unixnu_icc_client SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    char text[24] = "";
+    const int error = sysctl_handle_string(oidp, text, sizeof text, req);
+    if (error || !req->newptr) return error;
+    const int auth = unixnu_require_root(req);
+    if (auth) return auth;
+    unsigned at = 0;
+    while (at < sizeof text - 2 && text[at] && text[at] != '=') at++;
+    if (text[at] != '=' || !&fuxi_icc_enable_client) return EINVAL;
+    text[at] = 0;
+    return fuxi_icc_enable_client(text, text[at + 1] == '1') ? EIO : 0;
+}
+static const char d_icc_client[] BDE_DC =
+    "Drop (name=0) or restore (name=1) one client's bandwidth votes for a measurement";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_icc_client,
+            CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_icc_client, "A", d_icc_client);
+
 static const char d_icc[] BDE_DC =
     "Bus bandwidth clients and the votes of the bus clock managers";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_icc,
@@ -220,14 +256,215 @@ static int unixnu_mm SYSCTL_HANDLER_ARGS {
         return 0;
     }
     const size_t bytes = fuxi_mm_rail_text(text, sizeof(text));
-    return bytes ? SYSCTL_OUT(req, text, bytes) : ENXIO;
+    return bytes ? SYSCTL_OUT(req, text, bytes + 1) : ENXIO;
 }
+
+extern int fuxi_mm_idle_control(int set, int value) __attribute__((weak_import));
+static int unixnu_mm_idle SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &fuxi_mm_idle_control ? unixnu_int_control(oidp, req, fuxi_mm_idle_control) : ENOTSUP;
+}
+static const char d_mm_idle[] BDE_DC =
+    "Multimedia rails follow the display clock while no camera or video client holds them";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_mm_idle,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_mm_idle, "I", d_mm_idle);
+
+extern void qcom_dpu9_fuxi_set_autorefresh(bool on) __attribute__((weak_import));
+extern volatile uint32_t native_dpu9_tx[5] __attribute__((weak_import));
+static int unixnu_dpu_autorefresh_control(int set, int value) {
+    if (set && (value < 0 || value > 1)) return -2;
+    if (set) qcom_dpu9_fuxi_set_autorefresh(value != 0);
+    return set ? 0 : !native_dpu9_tx[4];
+}
+static int unixnu_dpu_autorefresh SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &qcom_dpu9_fuxi_set_autorefresh && &native_dpu9_tx ? unixnu_int_control(oidp, req, unixnu_dpu_autorefresh_control) : ENOTSUP;
+}
+static int unixnu_dpu_tx SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    char text[128];
+    if (!&native_dpu9_tx) return ENOTSUP;
+    const int n = snprintf(text, sizeof(text), "started=%u sent=%u queued=%u timeouts=%u",
+                           native_dpu9_tx[0], native_dpu9_tx[1], native_dpu9_tx[2], native_dpu9_tx[3]);
+    return SYSCTL_OUT(req, text, (size_t)n + 1);
+}
+static const char d_dpu_autorefresh[] BDE_DC =
+    "1 sends the last frame to the panel at every tearing-effect pulse, 0 sends each frame once";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_dpu_autorefresh,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_dpu_autorefresh, "I", d_dpu_autorefresh);
+static const char d_dpu_tx[] BDE_DC = "Frames sent to the panel";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_dpu_tx,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_dpu_tx, "A", d_dpu_tx);
 
 static const char d_mm[] BDE_DC =
     "Multimedia rails, display core clock and display auto refresh";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_mm,
             CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
             unixnu_mm, "A", d_mm);
+
+// hw.fuxi_video: VideoToolbox's paravirtualized codecs (QcomIris kernel/VtHost.cpp) and the VPU (VideoProbe.cpp).
+extern volatile uint32_t vt_host_sessions __attribute__((weak_import)), vt_host_frames_in __attribute__((weak_import)),
+    vt_host_frames_out __attribute__((weak_import)), vt_host_frames_dropped __attribute__((weak_import)),
+    vt_host_errors __attribute__((weak_import)), vt_host_error_stage __attribute__((weak_import));
+extern volatile int32_t vt_host_error_value __attribute__((weak_import));
+extern volatile uint32_t vt_host_writer_waits[12] __attribute__((weak_import)), vt_host_copies[3] __attribute__((weak_import));
+extern char vt_host_trace[8][112] __attribute__((weak_import));
+extern volatile uint32_t vt_host_trace_count __attribute__((weak_import));
+extern char native_video_fw_error[6][200] __attribute__((weak_import));
+extern volatile uint32_t native_video_fw_errors __attribute__((weak_import));
+
+static int unixnu_fuxi_video SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&vt_host_sessions || !&vt_host_trace_count || !&native_video_fw_errors) return ENOTSUP;
+    char out[1792];
+    int at = snprintf(out, sizeof(out), "sessions=%u in=%u out=%u dropped=%u errors=%u last=%u/%d fwerrors=%u\n", vt_host_sessions,
+                      vt_host_frames_in, vt_host_frames_out, vt_host_frames_dropped, vt_host_errors, vt_host_error_stage,
+                      vt_host_error_value, native_video_fw_errors);
+    if (&vt_host_writer_waits && &vt_host_copies) {
+        const volatile uint32_t *n = vt_host_writer_waits, *c = vt_host_copies;
+        at += snprintf(out + at, sizeof(out) - (size_t)at,
+                       "encoder frames=%u waited=%u us=%u max=%u gave up=%u | <1ms %u <2 %u <4 %u <8 %u <16 %u more %u | unnamed=%u | "
+                       "copies=%u us=%u max=%u\n", n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[8], n[9], n[10], n[11], c[0], c[1], c[2]);
+    }
+    const uint32_t lines = vt_host_trace_count;
+    for (uint32_t i = lines > 8 ? lines - 8 : 0; i < lines && at < (int)sizeof(out) - 114; ++i)
+        at += snprintf(out + at, sizeof(out) - (size_t)at, "%.111s%s", vt_host_trace[i % 8],
+                       strnstr(vt_host_trace[i % 8], "\n", sizeof(vt_host_trace[0])) ? "" : "\n");
+    if (native_video_fw_errors && at < (int)sizeof(out) - 210)
+        at += snprintf(out + at, sizeof(out) - (size_t)at, "fw: %.199s\n", native_video_fw_error[0]);
+    return SYSCTL_OUT(req, out, (size_t)at + 1);
+}
+static const char d_fuxi_video[] BDE_DC = "Video codec sessions, frames, errors and the host's last lines";
+SYSCTL_PROC(_hw, OID_AUTO, fuxi_video,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_fuxi_video, "A", d_fuxi_video);
+
+extern uint32_t qcom_qsh_gyro_status_text(char *out, uint32_t capacity) __attribute__((weak_import));
+extern volatile int32_t native_qrtr_stats[16] __attribute__((weak_import));
+static int unixnu_fuxi_gyro SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&qcom_qsh_gyro_status_text) return ENOTSUP;
+    char out[768];
+    uint32_t at = qcom_qsh_gyro_status_text(out, sizeof(out) - 128);
+    if (!at) return ENOTSUP;
+    if (&native_qrtr_stats)
+        at += (uint32_t)snprintf(out + at, sizeof(out) - at, " qrtr_in=%d out=%d refused=%d resume=%d late=%d owed=%d",
+                                 native_qrtr_stats[2], native_qrtr_stats[4], native_qrtr_stats[5],
+                                 native_qrtr_stats[14], native_qrtr_stats[15] & 0xffff,
+                                 (int)((uint32_t)native_qrtr_stats[15] >> 16));
+    return SYSCTL_OUT(req, out, (size_t)at + 1);
+}
+static const char d_fuxi_gyro[] BDE_DC = "Gyro stream, requests, camera window reads and IPC router flow control";
+SYSCTL_PROC(_hw, OID_AUTO, fuxi_gyro,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_fuxi_gyro, "A", d_fuxi_gyro);
+
+extern uint32_t qcom_qsh_sensors_status_text(char *out, uint32_t capacity) __attribute__((weak_import));
+static int unixnu_fuxi_sensors SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&qcom_qsh_sensors_status_text) return ENOTSUP;
+    char out[640];
+    const uint32_t n = qcom_qsh_sensors_status_text(out, sizeof(out));
+    return n ? SYSCTL_OUT(req, out, (size_t)n + 1) : ENOTSUP;
+}
+static const char d_fuxi_sensors[] BDE_DC = "Sensor hub: demand in us / stream / Hz / events of each sensor";
+SYSCTL_PROC(_hw, OID_AUTO, fuxi_sensors,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_fuxi_sensors, "A", d_fuxi_sensors);
+
+extern volatile uint32_t native_xigua_wan[32] __attribute__((weak_import));
+extern volatile uint32_t native_xigua_wan_irq[4] __attribute__((weak_import));
+static int unixnu_fuxi_wan SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&native_xigua_wan || !&native_xigua_wan_irq) return ENOTSUP;
+    char out[192];
+    const int n = snprintf(out, sizeof(out), "stage=%u error=%u rx_packets=%u rx_buffers=%u tx=%u irq=%u irq_empty=%u attach=%d",
+                           native_xigua_wan[1], native_xigua_wan[2], native_xigua_wan[29], native_xigua_wan[14],
+                           native_xigua_wan[16], native_xigua_wan_irq[0], native_xigua_wan_irq[1], (int)native_xigua_wan_irq[2]);
+    return SYSCTL_OUT(req, out, (size_t)n + 1);
+}
+static const char d_fuxi_wan[] BDE_DC = "Mobile data rings: stage, error, packets and the data engine's interrupts";
+SYSCTL_PROC(_hw, OID_AUTO, fuxi_wan,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_fuxi_wan, "A", d_fuxi_wan);
+
+extern volatile uint64_t sheng_frame_gaps[12] __attribute__((weak_import));
+extern volatile uint32_t native_legacy_frame_lag[8] __attribute__((weak_import));
+extern volatile uint32_t native_legacy_timed_present __attribute__((weak_import));
+static int unixnu_frames SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&sheng_frame_gaps) return ENOTSUP;
+    uint64_t v[12];
+    char out[384];
+    int at = 0;
+    for (unsigned i = 0; i < 12; i++)
+        v[i] = req->oldptr ? __atomic_exchange_n(&sheng_frame_gaps[i], 0, __ATOMIC_RELAXED) : sheng_frame_gaps[i];
+    at = snprintf(out, sizeof out, "frames=%llu gaps=", v[0]);
+    for (unsigned i = 1; i < 10; i++) at += snprintf(out + at, sizeof out - (size_t)at, "%s%llu", i > 1 ? "," : "", v[i]);
+    at += snprintf(out + at, sizeof out - (size_t)at, " longest_us=%llu total_us=%llu", v[10], v[11]);
+    if (&native_legacy_frame_lag) for (unsigned i = 0; i < 8; i++)
+        at += snprintf(out + at, sizeof out - (size_t)at, "%s%u", i ? "," : " lag=",
+                       req->oldptr ? __atomic_exchange_n(&native_legacy_frame_lag[i], 0, __ATOMIC_RELAXED) : native_legacy_frame_lag[i]);
+    return SYSCTL_OUT(req, out, strlen(out) + 1);
+}
+static const char d_frames[] BDE_DC = "Refreshes between shown frames since the last read: 1 to 7, 8 to 30, longer";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_frames,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_frames, "A", d_frames);
+
+static int unixnu_timed_present_control(int set, int value) {
+    if (!set) return (int)native_legacy_timed_present;
+    if (value < 0 || value > 1) return -2;
+    native_legacy_timed_present = (uint32_t)value;
+    return 0;
+}
+static int unixnu_timed_present SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &native_legacy_timed_present ? unixnu_int_control(oidp, req, unixnu_timed_present_control) : ENOTSUP;
+}
+static const char d_timed_present[] BDE_DC = "Swaps wait for the display time the compositor asked for (boot argument gop-timed-present)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_timed_present,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_timed_present, "I", d_timed_present);
+
+extern uint32_t sheng_gpu_held_level __attribute__((weak_import));
+static int unixnu_gpu_level_control(int set, int value) {
+    if (!set) return (int)__atomic_load_n(&sheng_gpu_held_level, __ATOMIC_ACQUIRE);
+    if (value < 0 || value > 8) return -2;
+    __atomic_store_n(&sheng_gpu_held_level, (uint32_t)value, __ATOMIC_RELEASE);
+    return 0;
+}
+static int unixnu_gpu_level SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &sheng_gpu_held_level ? unixnu_int_control(oidp, req, unixnu_gpu_level_control) : ENOTSUP;
+}
+extern uint64_t sheng_gpu_clock_sum[4] __attribute__((weak_import));
+extern uint32_t sheng_gpu_deadline_boosts __attribute__((weak_import));
+static int unixnu_gpu_clocks SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&sheng_gpu_clock_sum) return ENOTSUP;
+    uint64_t v[4];
+    char out[192];
+    for (unsigned i = 0; i < 4; i++)
+        v[i] = req->oldptr ? __atomic_exchange_n(&sheng_gpu_clock_sum[i], 0, __ATOMIC_RELAXED)
+                           : __atomic_load_n(&sheng_gpu_clock_sum[i], __ATOMIC_RELAXED);
+    const int n = snprintf(out, sizeof out, "mhz=%llu busy_pm=%llu busy_mhz=%llu busy_us=%llu late_boosts=%u",
+                           v[0] ? v[1] / v[0] : 0, v[0] ? v[2] * 1000 / v[0] : 0,
+                           v[2] ? v[3] / v[2] : 0, v[2], sheng_gpu_deadline_boosts);
+    return SYSCTL_OUT(req, out, (size_t)n + 1);
+}
+static const char d_gpu_clocks[] BDE_DC =
+    "GPU since the last read: mean MHz, busy per mille, mean MHz while busy, busy us; boosts for late frames since boot";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_gpu_clocks,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_gpu_clocks, "A", d_gpu_clocks);
+static const char d_gpu_level[] BDE_DC = "GPU level held for a measurement (0 governor, 1 to 8 for 220 to 680 MHz)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_gpu_level,
+            CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_gpu_level, "I", d_gpu_level);
 
 // Root-only bootloader reset control backed by BootReset.c (SM8550 PMK8550 SDAM48=0x02 + PSCI SYSTEM_RESET).
 // Write 1 to mark SDAM48 and immediately reset into fastboot; write 2 to mark SDAM48 only.

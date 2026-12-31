@@ -582,6 +582,24 @@ extern "C" int fuxi_icc_enable(struct fuxi_icc_path *path, int enable) {
     return setBandwidth(*path, path->request[0].avg, path->request[0].peak);
 }
 
+extern "C" int fuxi_icc_enable_client(const char *client, int enable) {
+    if (!client || !__atomic_load_n(&gOn, __ATOMIC_ACQUIRE)) return -ENODEV;
+    IccGuard guard;
+    if (!guard.lock) return -ENOMEM;
+    for (fuxi_icc_path &path : gPath) {
+        if (!path.hops || strncmp(path.client, client, sizeof path.client)) continue;
+        for (unsigned h = 0; h < path.hops; ++h) path.request[h].enabled = enable != 0;
+        return setBandwidth(path, path.request[0].avg, path.request[0].peak);
+    }
+    return -ENOENT;
+}
+
+// The UFS driver's votes (ufs-qcom.c __ufs_qcom_set_bus_vote: ufs-ddr, then cpu-ufs).
+extern "C" int native_ufs_bus_vote(int on) {
+    const int ddr = fuxi_icc_enable_client("ufs-ddr", on), cfg = fuxi_icc_enable_client("cpu-ufs", on);
+    return ddr ? ddr : cfg;
+}
+
 extern "C" void fuxi_icc_put(struct fuxi_icc_path *path) {
     if (!path) return;
     IccGuard guard;

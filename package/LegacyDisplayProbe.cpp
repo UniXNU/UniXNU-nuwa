@@ -101,6 +101,7 @@ extern "C" volatile int32_t native_backlight_stats[16] __attribute__((weak_impor
 extern "C" uint32_t fuxi_mm_rail_active_mask(void) __attribute__((weak_import));
 extern "C" uint32_t fuxi_mm_rail_clients_mask(void) __attribute__((weak_import));
 extern "C" volatile uint64_t native_adreno_fence_wake[8];
+extern "C" volatile uint32_t native_adreno_surface_waits[5];
 extern "C" void native_legacy_direct_snapshot(void);
 extern "C" volatile uint32_t native_data_persist_state, native_data_persist_header, native_data_write_back;
 extern "C" volatile uint64_t native_data_persist_pages, native_data_persist_writes, native_data_persist_syncs,
@@ -421,7 +422,28 @@ struct SwapEvent { uint64_t submitted, offered, done; uint32_t number; };
 static SwapEvent swapEvents[64];
 static uint32_t swapEventCount;
 
+// Time between latched frames in display refreshes, for kern.unixnu_frames: [0] frames, [1..7] 1 to 7 refreshes after the one before, [8] 8 to
+// 30, [9] longer (nothing moved in between), [10] the longest of the first eight kinds in us, [11] their total in us.
+volatile uint64_t sheng_frame_gaps[12];
+static void frameGap() {
+    static uint64_t last;
+    const uint64_t now = mach_absolute_time(), before = last;
+    last = now;
+    sheng_frame_gaps[0] = sheng_frame_gaps[0] + 1;
+    if (!before) return;
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(now - before, &ns);
+    static unsigned hz;
+    if (!hz && (!PE_parse_boot_argn("vsync", &hz, sizeof hz) || !hz)) hz = 120;
+    const uint64_t period = 1000000000ull / hz, n = (ns + period / 2) / period;
+    const unsigned kind = n <= 1 ? 1u : n < 8 ? (unsigned)n : n <= 30 ? 8u : 9u;
+    sheng_frame_gaps[kind] = sheng_frame_gaps[kind] + 1;
+    if (kind == 9u) return;
+    if (ns / 1000 > sheng_frame_gaps[10]) sheng_frame_gaps[10] = ns / 1000;
+    sheng_frame_gaps[11] = sheng_frame_gaps[11] + ns / 1000;
+}
 void native_legacy_swap_stage(unsigned stage) {
+    if (stage == 3) { frameGap(); return; }
     const uint64_t now = probeNowUs();
     uint32_t total = swapEventCount;
     if (stage == 0) {
@@ -769,9 +791,9 @@ static void fuxiStallDiagThread(void *, wait_result_t) {
                &native_backlight_stats ? (int)native_backlight_stats[14] : 0,
                &native_backlight_stats ? (unsigned)native_backlight_stats[15] : 0u);
         {
-            char gbuf[224];
+            char gbuf[320];
             snprintf(gbuf, sizeof gbuf,
-                     "[fuxi-snap-gpu t=%us] dcvs L%u chg=%u err=%u busy=%u%% tb=%u wb=%u max=%uus@%uM | latch late=%u max=%uus avg=%uus fb=%u | e1 q=%llu fb=%llu cont=%llu/%lluus irq=%llu to=%llu | gq=%llu/%llu/%llu",
+                     "[fuxi-snap-gpu t=%us] dcvs L%u chg=%u err=%u busy=%u%% tb=%u wb=%u max=%uus@%uM | latch late=%u max=%uus avg=%uus fb=%u | e1 q=%llu fb=%llu cont=%llu/%lluus irq=%llu to=%llu | gq=%llu/%llu/%llu | surf w=%u max=%uus to=%u kept=%u pid=%u",
                      sec,
                      native_gpu_dcvs[1], native_gpu_dcvs[2], native_gpu_dcvs[3], native_gpu_dcvs[4],
                      native_gpu_dcvs[13], native_gpu_dcvs[14],
@@ -781,7 +803,9 @@ static void fuxiStallDiagThread(void *, wait_result_t) {
                      (unsigned long long)native_legacy_e1_stats[6], (unsigned long long)native_legacy_e1_stats[8],
                      (unsigned long long)native_legacy_e1_stats[12], (unsigned long long)native_legacy_e1_stats[13],
                      (unsigned long long)native_adreno_fence_wake[0], (unsigned long long)native_adreno_fence_wake[1],
-                     (unsigned long long)native_adreno_fence_wake[2]);
+                     (unsigned long long)native_adreno_fence_wake[2],
+                     native_adreno_surface_waits[0], native_adreno_surface_waits[1], native_adreno_surface_waits[2],
+                     native_adreno_surface_waits[3], native_adreno_surface_waits[4]);
             printf("%s\n", gbuf);
             if (&native_gpu_ifpc) {
                 uint32_t ao[3] = {}, pre[26] = {};
@@ -815,7 +839,7 @@ static void fuxiStallDiagThread(void *, wait_result_t) {
                        ds[2], ds[4], ds[3], ds[5], ds[6], ds[9], ds[10], ds[11]);
             }
             if (&fuxi_cpufreq_snap_line) {
-                char cbuf[192];
+                char cbuf[288];
                 if (fuxi_cpufreq_snap_line(cbuf, sizeof cbuf) > 0) {
                     printf("[fuxi-snap-cpu t=%us] %s | frame=%u/%u gov=%uM/%u%%,%uM/%u%%,%uM/%u%%\n",
                            sec, cbuf,
@@ -856,7 +880,7 @@ static void fuxiStallDiagThread(void *, wait_result_t) {
                    &fuxi_mm_rail_active_mask ? fuxi_mm_rail_active_mask() : 0u,
                    &fuxi_mm_rail_clients_mask ? fuxi_mm_rail_clients_mask() : 0u);
             if (&armcpu_stats_row) {
-                char pbuf[256];
+                char pbuf[384];
                 if (armcpu_stats_row(1u, pbuf, (unsigned)sizeof pbuf) > 0u) {
                     printf("[fuxi-snap-pwr t=%us] %s\n", sec, pbuf);
                 }

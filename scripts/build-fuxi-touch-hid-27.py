@@ -509,6 +509,8 @@ def main():
                         extra=['-I', cs35_dir / 'include'], is_cpp=False)
     compile_from_record(c_rec, cs35_dir / 'src/QcomFuxiAudioRt.c', ioa2_out / 'QcomFuxiAudioRt.o',
                         extra=['-I', cs35_dir / 'include'], is_cpp=False)
+    compile_from_record(c_rec, cs35_dir / 'src/QcomCs35l41Dsp.c', ioa2_out / 'QcomCs35l41Dsp.o',
+                        extra=['-I', cs35_dir / 'include'], is_cpp=False)
     audio_inc = [
         '-I', pkg, '-I', ioa2_dir / 'include', '-I', cs35_dir / 'include',
         '-I', haptics_dir, '-I', sdx70_dir / 'include', '-Wno-error', '-w',
@@ -519,6 +521,7 @@ def main():
         ioa2_out / 'NativeIOA2Audio.late.o',
         ioa2_out / 'IOAudio2Bindings.o',
         ioa2_out / 'QcomCs35l41.o',
+        ioa2_out / 'QcomCs35l41Dsp.o',
         ioa2_out / 'QcomFuxiAudioRt.o',
         OUT / 'AudioProbe.o',
     ]
@@ -566,7 +569,7 @@ def main():
     qsh_objects = [qsh_out / 'FuxiSensorsRpc.o', qsh_out / 'FuxiSpuClient.late.o', qsh_out / 'fuxi_sensors.o']
     for name in (
         'SensorsRpc.c', 'SensorsPack.c', 'SensorsSsc.c', 'SensorsPb.c',
-        'SensorsCore.c', 'SensorsFixed.c', 'SensorsOrient.c', 'SensorsHid.c',
+        'SensorsCore.c', 'SensorsFixed.c', 'SensorsHid.c',
         'SensorsCompass.c', 'FuxiSensorsHidLog.c',
     ):
         dst = qsh_out / (Path(name).stem + '.o')
