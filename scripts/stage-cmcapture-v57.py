@@ -230,6 +230,10 @@ NUWA_LENSES: dict[str, tuple[int, float]] = {
     'PortTypeBack': (511081, 13.1072),
     'PortTypeBackTelephoto': (649566, 5.2224),
 }
+# Reference the Tele/Wide registration ratio to Wide DAC 480, where the
+# auxiliary MNDS window in FuxiCamera is full. The client handoff and H16
+# physical intrinsics stay at the unmodified lens calibration.
+NUWA_TELE_PREVIEW_BASE = 0.972
 NUWA_MIN_FOCUS_MM = {'Back Camera': 120, 'Back Ultra Wide Camera': 50, 'Back Telephoto Camera': 100}
 
 TELE_GESTALT: dict[str, int | float] = {
@@ -401,10 +405,15 @@ def lens_magnification(ports: list[str], calibration: Path | None) -> dict[str, 
     """synchronizedStreamsBaseZoomFactorOverrides of a device with these lenses: from the calibration of the phone, or
     from the H16 projection for a normal build."""
     if calibration is None:
-        return nuwa_zoom_factors(ports)
-    measured = calibrated_zoom_factors(calibration)
-    base = min(measured[p] for p in ports)
-    return {p: round(measured[p] / base, 4) for p in ports}
+        factors = nuwa_zoom_factors(ports)
+    else:
+        measured = calibrated_zoom_factors(calibration)
+        base = min(measured[p] for p in ports)
+        factors = {p: round(measured[p] / base, 4) for p in ports}
+    tele = 'PortTypeBackTelephoto'
+    if tele in factors and 'PortTypeBack' in factors:
+        factors[tele] = round(factors[tele] * NUWA_TELE_PREVIEW_BASE, 4)
+    return factors
 
 
 def set_dual_wide_magnification(data: dict, calibration: Path | None = None) -> dict:
@@ -807,6 +816,10 @@ def run_self_test() -> None:
                                                                       'PortTypeBackSuperWide': 1.0}
         assert nuwa_zoom_factors(list(NUWA_LENSES))['PortTypeBackTelephoto'] == 4.5654
         assert nuwa_zoom_factors(['PortTypeBack', 'PortTypeBackTelephoto'])['PortTypeBackTelephoto'] == 3.1899
+        assert lens_magnification(list(NUWA_LENSES), None) == {
+            'PortTypeBackSuperWide': 1.0, 'PortTypeBack': 1.4312, 'PortTypeBackTelephoto': 4.4376}
+        assert lens_magnification(['PortTypeBack', 'PortTypeBackTelephoto'], None) == {
+            'PortTypeBack': 1.0, 'PortTypeBackTelephoto': 3.1006}
         for base in (1.0, 2.0):
             client = {'PortTypeBack': base, 'PortTypeBackTelephoto': base * 3.2}
             tele = copy.deepcopy(avc)
