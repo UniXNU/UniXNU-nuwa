@@ -108,7 +108,7 @@ BRINGUP_DEFAULT_OVERRIDES: dict[str, int] = {
     'CMGQFrontFacingCameraCinematicVideoMaxFPS': 0,
 
     # Spatial photos and videos combine the wide and the ultra wide camera with their factory calibrated distance and
-    # orientation. The driver has no such calibration and reports an identity matrix (0x7005).
+    # orientation. The rear modules are not qualified for spatial capture.
     'AVGQMZMLNHBX4MFF5QD4PJWZFEVCEI': 0,  # CAMCaptureCapabilities.spatialModeSupported
     'AVGQBWQSOG5QWWG276TG2HH4RGJZDA': 0,
 }
@@ -223,21 +223,19 @@ TELE_FILES: tuple[str, ...] = ('BackTele-IQTuning.plist', 'BackTele-ModuleConfig
 TELE_DEVICES: tuple[str, ...] = ('Back Telephoto Camera', 'Back Dual Camera', 'Back Triple Camera')
 TELE_SENSOR_ID = '0x0973'
 
-# com.qti.sensormodule.nuwa_{ofilm_s5kjn1_ultra,semco_imx989_wide,ofilm_s5kjn1_tele}.bin (OS3.0.312.0.WMBCNXM):
-# focal length in mm, and width in mm of the 4:3 readout (8160 px * 0.64 um, 8192 px * 1.6 um, 8160 px * 0.64 um).
-FUXI_LENSES: dict[str, tuple[float, float]] = {
-    'PortTypeBackSuperWide': (2.16, 5.2224),
-    'PortTypeBack': (7.79, 13.1072),
-    'PortTypeBackTelephoto': (10.0, 5.2224),
+# Same pinhole focal lengths (mm Q16.16) and physical widths (mm) as
+# FuxiAppleH16Abi.c. Both pairwise ratios use the WU wide reference.
+NUWA_LENSES: dict[str, tuple[int, float]] = {
+    'PortTypeBackSuperWide': (142279, 5.2224),
+    'PortTypeBack': (511081, 13.1072),
+    'PortTypeBackTelephoto': (649566, 5.2224),
 }
-FUXI_TELE_MINIMUM_FOCUS_MM = 100  # minFocusDistance of nuwa floating telephoto module (0.10 m)
+NUWA_MIN_FOCUS_MM = {'Back Camera': 120, 'Back Ultra Wide Camera': 50, 'Back Telephoto Camera': 100}
 
-# CMCaptureGestalt values of the D83 (table 0x1e12308a0 of CMCapture) adapted for Xiaomi 13 Pro (nuwa).
-# Tele/Wide relative zoom from sensormodules: (10.0 / 5.2224) / (7.79 / 13.1072) = 3.2218x (75 mm equiv).
 TELE_GESTALT: dict[str, int | float] = {
     'CMGQRearFacingTelephotoCameraCapability': 1,
     'CMGQDeviceSupportsBravoCamera': 1,
-    'CMGQWideCameraToTelephotoCameraRelativeZoomFactor': 3.22,
+    'CMGQWideCameraToTelephotoCameraRelativeZoomFactor': 3.1899,
     'CMGQAggregateDevicePhotoZoomFactor': 3000,
     'CMGQAggregateDeviceVideoZoomFactor': 1800,
     'CMGQRearFacingTeleCameraFocalLengthIn35mm': 75,
@@ -306,6 +304,7 @@ def transform_avcapture_session(data: dict) -> tuple[dict, dict[str, int]]:
     if not isinstance(devices, list):
         raise ValueError('AVCaptureSession.plist missing AVCaptureDevices list')
     _transform_device_tree(devices, stats)
+    apply_rear_geometry(devices)
     # VIS Type 4 on UHD30/UHD60 selects IntermediateTap + back-end GVS, which on SM8550/V57 triggers
     # GVSOverscanPredictor.m:380 (overscanAvailable <= 0), VideoStabilizationV2:6855 (digitalZoomFactor <= 0),
     # full-frame blur, and 4K60 -16414 early termination. Type 2 keeps VIS enabled on PrimaryScaler+SecondaryScaler.
@@ -326,9 +325,28 @@ def transform_avcapture_session(data: dict) -> tuple[dict, dict[str, int]]:
     return out, stats
 
 
-def fuxi_zoom_factors(ports: list[str]) -> dict[str, float]:
+def apply_rear_geometry(devices: list[dict]) -> None:
+    for dev in devices:
+        name = dev.get('uniqueName')
+        if name in NUWA_MIN_FOCUS_MM:
+            dev['minimumFocusDistance'] = NUWA_MIN_FOCUS_MM[name]
+        # CameraUI's 3x button stayed on Wide at a client base of 3.2
+        # with the calibrated H16 projection. Match the Tele/Wide ratio on
+        # both dual (Wide = 1) and triple (Wide = 2) virtual devices.
+        client = dev.get('synchronizedStreamsClientBaseZoomFactorsByPortType', {})
+        if 'PortTypeBackTelephoto' in client:
+            ratio = TELE_GESTALT['CMGQWideCameraToTelephotoCameraRelativeZoomFactor']
+            client['PortTypeBackTelephoto'] = round(client['PortTypeBack'] * ratio, 4)
+        # The donor scale curve describes a different ultra-wide lens. The
+        # nuwa projection already includes the calibrated center scale.
+        calibrations = dev.get('synchronizedStreamsBaseZoomFactorCalibrations', {})
+        if 'PortTypeBackSuperWide' in calibrations:
+            calibrations['PortTypeBackSuperWide'].pop('scaleAdjustmentsByGDCStrength', None)
+
+
+def nuwa_zoom_factors(ports: list[str]) -> dict[str, float]:
     """Magnification of the lenses relative to the widest one of the device."""
-    scale = {p: focal / width for p, (focal, width) in FUXI_LENSES.items()}
+    scale = {p: focal / width for p, (focal, width) in NUWA_LENSES.items()}
     base = min(scale[p] for p in ports)
     return {p: round(scale[p] / base, 4) for p in ports}
 
@@ -369,7 +387,7 @@ def calibrated_zoom_factors(directory: Path) -> dict[str, float]:
         focal[pair] = struct.unpack_from('<d', plain, 0xED)[0] / struct.unpack_from('<d', plain, 0x115)[0]
     factors = {'PortTypeBackSuperWide': 1.0, 'PortTypeBack': focal['wu'],
                'PortTypeBackTelephoto': focal['wu'] * focal['wt']}
-    for port, nominal in fuxi_zoom_factors(list(FUXI_LENSES)).items():
+    for port, nominal in nuwa_zoom_factors(list(NUWA_LENSES)).items():
         if abs(factors[port] / nominal - 1.0) > 0.08:
             raise ValueError(f'{port}: calibration and lens data differ by more than 8 percent')
     return factors
@@ -377,9 +395,9 @@ def calibrated_zoom_factors(directory: Path) -> dict[str, float]:
 
 def lens_magnification(ports: list[str], calibration: Path | None) -> dict[str, float]:
     """synchronizedStreamsBaseZoomFactorOverrides of a device with these lenses: from the calibration of the phone, or
-    from the data of the sensor modules without one."""
+    from the H16 projection for a normal build."""
     if calibration is None:
-        return fuxi_zoom_factors(ports)
+        return nuwa_zoom_factors(ports)
     measured = calibrated_zoom_factors(calibration)
     base = min(measured[p] for p in ports)
     return {p: round(measured[p] / base, 4) for p in ports}
@@ -398,10 +416,11 @@ def set_dual_wide_magnification(data: dict, calibration: Path | None = None) -> 
 def patch_session(source: Path, target: Path, calibration: Path) -> dict[str, dict[str, float]]:
     """The AVCaptureSession.plist of an overlay with the magnification of the lenses of one phone."""
     data = plistlib.loads(source.read_bytes())
+    apply_rear_geometry(data['AVCaptureDevices'])
     changed = {}
     for dev in data['AVCaptureDevices']:
         ports = dev.get('synchronizedStreamsBaseZoomFactorOverrides')
-        if ports and set(ports) <= set(FUXI_LENSES):
+        if ports and set(ports) <= set(NUWA_LENSES):
             changed[dev['uniqueName']] = dev['synchronizedStreamsBaseZoomFactorOverrides'] = lens_magnification(
                 list(ports), calibration)
     if not changed:
@@ -440,7 +459,6 @@ def tele_devices(sources: dict[str, Path], calibration: Path | None = None) -> l
     for key in ('SensorPowerConsumption', 'SpherePowerConsumption'):
         tele[key] = copy.deepcopy(three['Back Telephoto Camera'][key])
     del tele['SensorThermalLevelsByTemperature']
-    tele['minimumFocusDistance'] = FUXI_TELE_MINIMUM_FOCUS_MM
 
     for dev in virtual:
         dev['MultiStream']['AVCaptureDeviceFormats'].pop('1080p30', None)  # spatial video in HLG, not a V57 feature
@@ -448,13 +466,6 @@ def tele_devices(sources: dict[str, Path], calibration: Path | None = None) -> l
         for key in ('synchronizedStreamsClientBaseZoomFactorsByPortType', 'synchronizedStreamsSwitchOverParameters',
                     'synchronizedStreamsSlaveFrameRates'):
             dev[key] = copy.deepcopy(ref[key])
-        # nuwa Tele/Wide optical ratio is 3.2218x (10.0 / 5.2224 vs 7.79 / 13.1072). D83's 6.0 / 3.0 client base
-        # zoom makes CameraUI crop Tele ~1.12x (165 px overcapture band). Using 6.4 / 3.2 (3.2x) keeps CameraUI
-        # switching cleanly to Tele (pri=1) and trims the Tele overcapture band to ~58 px (6.4436 stayed pri=0).
-        if 'PortTypeBackTelephoto' in dev['synchronizedStreamsClientBaseZoomFactorsByPortType']:
-            wide_client = dev['synchronizedStreamsClientBaseZoomFactorsByPortType'].get('PortTypeBack', 1.0)
-            dev['synchronizedStreamsClientBaseZoomFactorsByPortType']['PortTypeBackTelephoto'] = round(
-                wide_client * 3.2, 4)
         # The shift towards the next lens as a function of the zoom needs the calibrated position of every lens. The
         # devices of V57 do not use it.
         for key in ('parallaxMitigationBasedOnZoomFactorEnabled', 'minDistanceForBravoParallaxShift'):
@@ -729,6 +740,9 @@ def run_self_test() -> None:
                 },
                 {
                     'uniqueName': 'Back Dual Wide Camera',
+                    'synchronizedStreamsBaseZoomFactorCalibrations': {
+                        'PortTypeBackSuperWide': {'referenceSensorReadoutWidth': 4032,
+                                                  'scaleAdjustmentsByGDCStrength': {'0': 0.98617}}},
                     'synchronizedStreamsBaseZoomFactorOverrides': {'PortTypeBack': 1.9087,
                                                                    'PortTypeBackSuperWide': 1.0},
                 },
@@ -768,7 +782,7 @@ def run_self_test() -> None:
             (v57 / name).write_bytes(plistlib.dumps(front_fixture, fmt=plistlib.FMT_BINARY))
 
         out = root / 'out'
-        report = stage_v57_overlay(root / 'os', out)
+        report = stage_v57_overlay(root / 'os', out, use_plutil=sys.platform == 'darwin')
 
         bdo = plistlib.loads((out / 'V57/BringupDefaultOverrides.plist').read_bytes())
         ov = bdo['AVFCaptureBringupDefaultOverrides']
@@ -780,6 +794,18 @@ def run_self_test() -> None:
         assert len(ov) == len(BRINGUP_DEFAULT_OVERRIDES)
 
         avc = plistlib.loads((out / 'V57/AVCaptureSession.plist').read_bytes())
+        wide, dual = avc['AVCaptureDevices']
+        assert wide['minimumFocusDistance'] == 120
+        assert dual['synchronizedStreamsBaseZoomFactorCalibrations']['PortTypeBackSuperWide'] == {
+            'referenceSensorReadoutWidth': 4032}
+        assert dual['synchronizedStreamsBaseZoomFactorOverrides'] == {'PortTypeBack': 1.4312,
+                                                                      'PortTypeBackSuperWide': 1.0}
+        assert nuwa_zoom_factors(list(NUWA_LENSES))['PortTypeBackTelephoto'] == 4.5654
+        assert nuwa_zoom_factors(['PortTypeBack', 'PortTypeBackTelephoto'])['PortTypeBackTelephoto'] == 3.1899
+        for base in (1.0, 2.0):
+            client = {'PortTypeBack': base, 'PortTypeBackTelephoto': base * 3.2}
+            apply_rear_geometry([{'synchronizedStreamsClientBaseZoomFactorsByPortType': client}])
+            assert client == {'PortTypeBack': base, 'PortTypeBackTelephoto': base * 3.1899}
         c = avc['AVCaptureDeviceCommonSettings']
         assert c['LensSmudgeDetectionSupported'] is False
         assert c['SmartStyleRenderingVersion'] == 0
