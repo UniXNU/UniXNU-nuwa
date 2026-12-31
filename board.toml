@@ -206,16 +206,6 @@ text_fixups = [
   # Use the full 0..1 range for the initial ramp. Once FlipBook stops normal swaps, this
   # panel cannot apply the remaining live CA updates. Preserve the curve, timing and prefs.
   "dyld_shared_cache_arm64e.38,2676dbc,a899d9f288c9e7f2,0800c0f208f0e7f2",
-  # V57AP (24A446) CMCapture dual-camera preview stitching: avoid zero-height rotation rect / -12914
-  # green viewfinder by disabling _multiCameraStitchingEnabled in BWPreviewStitcherNode & Renderer.
-  "dyld_shared_cache_arm64e.13,ce638,08014039,08008052",
-  "dyld_shared_cache_arm64e.13,cff40,21010054,09000014",
-  "dyld_shared_cache_arm64e.13,d0dbc,08014039,08008052",
-  "dyld_shared_cache_arm64e.13,212ee0,08014039,08008052",
-  "dyld_shared_cache_arm64e.13,324280,08014039,08008052",
-  "dyld_shared_cache_arm64e.13,1f29ec,78a20039,7fa20039",
-  "dyld_shared_cache_arm64e.13,1f2a3c,68a24039,28008052",
-  "dyld_shared_cache_arm64e.13,1f2a88,68a24039,28008052",
 ]
 # Static switches (owner-staged-apps, owner-dataprotect, uefi-watchdog, timebase-user, cs-lazy,
 # armcpu-edge, armcpu-psci-idle, wifi-aspm, native-ufs-ah8, vsync-fixed, boot-payload-release,
