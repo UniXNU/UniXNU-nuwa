@@ -509,16 +509,7 @@ def main():
                         extra=['-I', cs35_dir / 'include'], is_cpp=False)
     compile_from_record(c_rec, cs35_dir / 'src/QcomFuxiAudioRt.c', ioa2_out / 'QcomFuxiAudioRt.o',
                         extra=['-I', cs35_dir / 'include'], is_cpp=False)
-    # nuwa does not ship CS35L41 speaker-protection firmware (.wmfw/.bin), so link a tiny stub instead
-    # of QcomCs35l41Dsp.c (~4.8 KiB) to stay under V57AP's __TEXT_EXEC ceiling.
-    dsp_stub = ioa2_out / 'QcomCs35l41DspStub.c'
-    dsp_stub.write_text(
-        '#include "QcomCs35l41.h"\n'
-        'int qcom_cs35l41_dsp_mailbox(QcomCs35l41Controller *c, unsigned a, uint32_t cmd) { (void)c; (void)a; (void)cmd; return -1; }\n'
-        'void qcom_cs35l41_dsp_stop(QcomCs35l41Controller *c, unsigned a) { (void)c; (void)a; }\n'
-        'int qcom_cs35l41_dsp_boot(QcomCs35l41Controller *c, unsigned a, const QcomCs35l41Protection *p) { (void)c; (void)a; (void)p; return -1; }\n'
-    )
-    compile_from_record(c_rec, dsp_stub, ioa2_out / 'QcomCs35l41Dsp.o',
+    compile_from_record(c_rec, cs35_dir / 'src/QcomCs35l41Dsp.c', ioa2_out / 'QcomCs35l41Dsp.o',
                         extra=['-I', cs35_dir / 'include'], is_cpp=False)
     audio_inc = [
         '-I', pkg, '-I', ioa2_dir / 'include', '-I', cs35_dir / 'include',
