@@ -1,0 +1,182 @@
+diff --git a/bsd/kern/sys_work_interval.c b/bsd/kern/sys_work_interval.c
+--- a/bsd/kern/sys_work_interval.c
++++ b/bsd/kern/sys_work_interval.c
+@@ -291,11 +291,48 @@ work_interval_ctl(__unused proc_t p, struct work_interval_ctl_args *uap,
+ 	 */
+ 	case 6:
+ 	case 7:
+-	case 8:
++	case 8: {
+ 		if (uap->arg == USER_ADDR_NULL || uap->work_interval_id == 0) {
+ 			return EINVAL;
+ 		}
++		/*
++		 * nuwa: forward iOS 27 libsystem_kernel work_interval_instance_{start,update,finish}
++		 * (96-byte struct; header is 56 bytes followed by 40 bytes telemetry) into XNU's
++		 * sched_perfcontrol_work_interval_ctl callback, and copyout non-zero instance_id on
++		 * START (op 6) so libsystem_kernel enables subsequent UPDATE (op 7) and FINISH (op 8).
++		 */
++		struct {
++			uint64_t wi_id;
++			uint64_t instance_id;
++			uint64_t start;
++			uint64_t finish;
++			uint64_t deadline;
++			uint64_t complexity;
++			uint32_t create_flags;
++			uint32_t pad;
++		} inst_user;
++		if (uap->len >= sizeof(inst_user)) {
++			if (copyin(uap->arg, &inst_user, sizeof(inst_user)) == 0) {
++				struct kern_work_interval_instance_args kinst = {
++					.op               = operation,
++					.create_flags     = inst_user.create_flags,
++					.work_interval_id = uap->work_interval_id,
++					.instance_id      = inst_user.instance_id,
++					.start            = inst_user.start,
++					.finish           = inst_user.finish,
++					.deadline         = inst_user.deadline,
++					.complexity       = inst_user.complexity,
++				};
++				(void)kern_work_interval_instance_ctl(current_thread(), &kinst);
++				if (operation == 6 && kinst.instance_id != 0) {
++					(void)copyout(&kinst.instance_id,
++					    uap->arg + offsetof(__typeof__(inst_user), instance_id),
++					    sizeof(kinst.instance_id));
++				}
++			}
++		}
+ 		break;
++	}
+ 
+ 	default:
+ 		return ENOTSUP;
+diff --git a/osfmk/arm/machine_routines_common.c b/osfmk/arm/machine_routines_common.c
+--- a/osfmk/arm/machine_routines_common.c
++++ b/osfmk/arm/machine_routines_common.c
+@@ -805,6 +805,43 @@ machine_work_interval_notify(thread_t thread,
+ 	sched_perfcontrol_work_interval_notify(state, &work_interval);
+ }
+ 
++void
++machine_work_interval_ctl(thread_t thread,
++    struct kern_work_interval_instance_args *kwi_inst)
++{
++	if (sched_perfcontrol_work_interval_ctl == sched_perfcontrol_work_interval_ctl_default) {
++		return;
++	}
++	work_interval_ctl_t ctl;
++	if (kwi_inst->op == 6) {
++		ctl = WORK_INTERVAL_START;
++	} else if (kwi_inst->op == 7) {
++		ctl = WORK_INTERVAL_UPDATE;
++	} else if (kwi_inst->op == 8) {
++		ctl = WORK_INTERVAL_FINISH;
++	} else {
++		return;
++	}
++	perfcontrol_state_t state = FIND_PERFCONTROL_STATE(thread);
++	struct perfcontrol_work_interval_instance inst = {
++		.ctl              = ctl,
++		.create_flags     = kwi_inst->create_flags,
++		.complexity       = kwi_inst->complexity,
++		.thread_id        = thread->thread_id,
++		.work_interval_id = kwi_inst->work_interval_id,
++		.instance_id      = kwi_inst->instance_id,
++		.start            = kwi_inst->start,
++		.finish           = kwi_inst->finish,
++		.deadline         = kwi_inst->deadline,
++	};
++#if CONFIG_THREAD_GROUPS
++	struct thread_group *tg = thread_group_get(thread);
++	inst.thread_group_id = thread_group_get_id(tg);
++	inst.thread_group_data = thread_group_get_machine_data(tg);
++#endif
++	sched_perfcontrol_work_interval_ctl(state, &inst);
++}
++
+ 
+ void
+ machine_perfcontrol_deadline_passed(uint64_t deadline)
+diff --git a/osfmk/kern/machine.h b/osfmk/kern/machine.h
+--- a/osfmk/kern/machine.h
++++ b/osfmk/kern/machine.h
+@@ -140,6 +140,7 @@ extern void machine_max_runnable_latency(uint64_t bg_max_latency,
+     uint64_t realtime_max_latency);
+ 
+ extern void machine_work_interval_notify(thread_t thread, struct kern_work_interval_args* kwi_args);
++extern void machine_work_interval_ctl(thread_t thread, struct kern_work_interval_instance_args *kwi_inst);
+ 
+ 
+ extern void machine_perfcontrol_deadline_passed(uint64_t deadline);
+diff --git a/osfmk/kern/work_interval.c b/osfmk/kern/work_interval.c
+--- a/osfmk/kern/work_interval.c
++++ b/osfmk/kern/work_interval.c
+@@ -1088,6 +1088,37 @@ kern_work_interval_notify(thread_t thread, struct kern_work_interval_args* kwi_args)
+ 	return KERN_SUCCESS;
+ }
+ 
++static _Atomic uint64_t unique_wi_instance_id = 1;
++
++kern_return_t
++kern_work_interval_instance_ctl(thread_t thread,
++    struct kern_work_interval_instance_args *kwi_inst)
++{
++	assert(thread == current_thread());
++	if (kwi_inst == NULL || kwi_inst->work_interval_id == 0) {
++		return KERN_INVALID_ARGUMENT;
++	}
++
++	struct work_interval *work_interval = thread->th_work_interval;
++	if (work_interval != NULL && work_interval->wi_id == kwi_inst->work_interval_id) {
++		kwi_inst->create_flags = work_interval->wi_create_flags;
++	}
++
++	if (kwi_inst->op == 6) {
++		uint64_t iid = os_atomic_inc_orig(&unique_wi_instance_id, relaxed);
++		if (iid == 0) {
++			iid = os_atomic_inc_orig(&unique_wi_instance_id, relaxed);
++		}
++		kwi_inst->instance_id = iid;
++	} else if (kwi_inst->op == 8 && kwi_inst->finish == 0) {
++		kwi_inst->finish = mach_absolute_time();
++	}
++
++	/* called without interrupts disabled */
++	machine_work_interval_ctl(thread, kwi_inst);
++	return KERN_SUCCESS;
++}
++
+ /* Start at 1, 0 is not a valid work interval ID */
+ static _Atomic uint64_t unique_work_interval_id = 1;
+ 
+diff --git a/osfmk/kern/work_interval.h b/osfmk/kern/work_interval.h
+--- a/osfmk/kern/work_interval.h
++++ b/osfmk/kern/work_interval.h
+@@ -47,6 +47,17 @@ struct kern_work_interval_args {
+ 	uint16_t urgency;
+ };
+ 
++struct kern_work_interval_instance_args {
++	uint32_t op;               /* 6=start, 7=update, 8=finish */
++	uint32_t create_flags;
++	uint64_t work_interval_id;
++	uint64_t instance_id;      /* out on start, in on update/finish */
++	uint64_t start;
++	uint64_t finish;
++	uint64_t deadline;
++	uint64_t complexity;
++};
++
+ struct kern_work_interval_create_args {
+ 	uint64_t        wica_id;          /* out param */
+ 	mach_port_name_t wica_port;        /* out param */
+@@ -130,6 +141,8 @@ kern_work_interval_join(thread_t thread, mach_port_name_t port_name);
+ 
+ extern kern_return_t
+ kern_work_interval_notify(thread_t thread, struct kern_work_interval_args* kwi_args);
++extern kern_return_t
++kern_work_interval_instance_ctl(thread_t thread, struct kern_work_interval_instance_args *kwi_inst);
+ extern kern_return_t
+ kern_work_interval_set_name(mach_port_name_t port_name, char *name, size_t len);
+ extern kern_return_t

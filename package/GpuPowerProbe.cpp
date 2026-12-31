@@ -371,6 +371,8 @@ uint32_t native_gpu_gx[8];   // vote status, fw error, oob ack polls, gx before,
 // [10] load-pause transitions, [11] load-resume transitions.
 volatile uint32_t native_gpu_ifpc[12];
 extern volatile uint32_t sheng_bright_save __attribute__((weak_import));
+extern volatile uint32_t sheng_clpc_gpu_deadline_effort_pm __attribute__((weak_import));
+extern void sm8550_clpc_gpu_telemetry(uint32_t gpu_busy_pm, uint32_t active, uint32_t submits_changed) __attribute__((weak_import));
 }
 enum : uint8_t {
     kIfpcFlagWanted = 1u << 0,
@@ -3078,6 +3080,8 @@ void gpuDcvsThread(void *, wait_result_t) {
         const uint64_t sumNs = spanSample.sum_ns;
         const unsigned spanActive = spanSample.span_active;
         __atomic_store_n(&sheng_gpu_busy_pm, spanSample.busy_pm, __ATOMIC_RELAXED);
+        if (&sm8550_clpc_gpu_telemetry)
+            sm8550_clpc_gpu_telemetry(spanSample.busy_pm, active ? 1u : 0u, submitsChanged ? 1u : 0u);
         // The MHz that would have kept the span 50 % busy, and the highest such value of the last `keep` windows.
         const uint64_t need = spanSample.need_mhz;
         kept[keptAt] = need;
@@ -3140,9 +3144,18 @@ void gpuDcvsThread(void *, wait_result_t) {
         } else if (&native_thermal_info && native_thermal_info[0] == 2 && &native_thermal_now) {
             gpuMc = native_thermal_now[SHENG_GPU_THERMAL_GROUP_GPU];
         }
+        uint64_t effPeak = peak;
+        if (cfg.allow_boost && !panelOff && active && &sheng_clpc_gpu_deadline_effort_pm) {
+            const uint32_t clpcEff = __atomic_load_n(&sheng_clpc_gpu_deadline_effort_pm, __ATOMIC_ACQUIRE);
+            if (clpcEff >= 400u) {
+                const uint32_t ceilIdx = cfg.max_level < (sizeof kGpuMHz / sizeof kGpuMHz[0]) ? cfg.max_level : 0u;
+                const uint64_t clpcMHz = (static_cast<uint64_t>(kGpuMHz[ceilIdx]) * clpcEff) / 1000ull;
+                if (clpcMHz > effPeak) effPeak = clpcMHz;
+            }
+        }
         const ShengGpuDcvsInput dcvsIn = {
             cur, hold, spanActive, active, busyActive,
-            sumBusy, sumNs, need, peak, runNs, quietNs, dispAgeNs,
+            sumBusy, sumNs, need, effPeak, runNs, quietNs, dispAgeNs,
             t < touchEnd, t < wakeEnd, gpuMc
         };
         const ShengGpuDcvsDecision dec = sheng_gpu_dcvs_decide(&cfg, &dcvsIn, &dcvsState);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Centralized macOS power-policy controller for sheng. Registers with IOPMrootDomain for standard
-// PM settings (clamshell wake, AC wake, display dim, SilentRunning, ProMode),
-// maintains shared atomic policy state consumed by board drivers, and bridges root-only sysctls.
+// Centralized macOS/iOS power-policy controller for sheng. Registers with IOPMrootDomain for standard
+// PM settings (macOS: clamshell wake, AC wake, display dim, SilentRunning, ProMode; iOS: SilentRunning,
+// ProMode), maintains shared atomic policy state consumed by board drivers, and bridges root-only sysctls.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
 #include <kern/thread.h>
@@ -9,14 +9,14 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSSymbol.h>
 #include <string.h>
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMPrivate.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
-#endif
 
 #define SHENG_POWER_POLICY_IMPL 1
 #include "ShengPowerPolicy.h"
+
+extern "C" void sm8550_clpc_power_mode_notify(uint32_t mode) __attribute__((weak_import));
 
 extern "C" {
 volatile uint32_t sheng_power_mode = SHENG_PM_AUTO;
@@ -31,7 +31,6 @@ namespace {
 volatile uint32_t gUserModeOverride = 0u;
 volatile uint32_t gUserModeValue = SHENG_PM_AUTO;
 
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 struct SettingEntry {
     char key[24];
     uint32_t bit;
@@ -39,10 +38,14 @@ struct SettingEntry {
 
 // Portable macOS loginwindow manages PBSleepsMachine directly; powerd clears
 // Sleep On Power Button on IOPMrootDomain on Apple Silicon portables, so leave it unregistered.
+// On iOS, register SilentRunning (Low Power Mode) and ProModeControl so powerd/IOPMrootDomain
+// updates propagate into sheng_power_mode immediately in-kernel.
 static const SettingEntry kEntries[] __attribute__((section("__DATA_CONST,__const"))) = {
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     {kIOPMSettingWakeOnClamshellKey, SHENG_PM_BIT_WAKE_ON_CLAMSHELL},
     {kIOPMSettingWakeOnACChangeKey, SHENG_PM_BIT_WAKE_ON_AC},
     {kIOPMSettingDisplaySleepUsesDimKey, SHENG_PM_BIT_DISPLAY_DIM},
+#endif
     {kIOPMSettingSilentRunningKey, SHENG_PM_BIT_SILENT_RUNNING},
     {kIOPMSettingProModeControl, SHENG_PM_BIT_PRO_MODE},
 };
@@ -142,7 +145,6 @@ void policyThread(void *, wait_result_t) {
         if (syms[i]) syms[i]->release();
     }
 }
-#endif
 }  // namespace
 
 extern "C" void sheng_power_policy_set_mode(uint32_t mode, int from_userspace) {
@@ -156,6 +158,7 @@ extern "C" void sheng_power_policy_set_mode(uint32_t mode, int from_userspace) {
     if (prev != mode) {
         IOLog("sheng pm policy: mode %u -> %u (%s)\n", prev, mode, from_userspace ? "userspace" : "pmsetting");
         if (sheng_backlight_policy_refresh) sheng_backlight_policy_refresh();
+        if (sm8550_clpc_power_mode_notify) sm8550_clpc_power_mode_notify(mode);
     }
 }
 
@@ -174,14 +177,10 @@ extern "C" void sheng_power_policy_probe(void) {
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         return;
     }
-#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     thread_t thread = nullptr;
     if (kernel_thread_start(policyThread, nullptr, &thread) == KERN_SUCCESS) {
         thread_deallocate(thread);
     } else {
         sheng_power_policy_stats[0] = -2;
     }
-#else
-    sheng_power_policy_stats[0] = 2;
-#endif
 }
