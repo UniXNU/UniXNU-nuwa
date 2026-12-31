@@ -304,7 +304,7 @@ def transform_avcapture_session(data: dict) -> tuple[dict, dict[str, int]]:
     if not isinstance(devices, list):
         raise ValueError('AVCaptureSession.plist missing AVCaptureDevices list')
     _transform_device_tree(devices, stats)
-    apply_rear_geometry(devices)
+    apply_rear_geometry(out)
     # VIS Type 4 on UHD30/UHD60 selects IntermediateTap + back-end GVS, which on SM8550/V57 triggers
     # GVSOverscanPredictor.m:380 (overscanAvailable <= 0), VideoStabilizationV2:6855 (digitalZoomFactor <= 0),
     # full-frame blur, and 4K60 -16414 early termination. Type 2 keeps VIS enabled on PrimaryScaler+SecondaryScaler.
@@ -325,8 +325,8 @@ def transform_avcapture_session(data: dict) -> tuple[dict, dict[str, int]]:
     return out, stats
 
 
-def apply_rear_geometry(devices: list[dict]) -> None:
-    for dev in devices:
+def apply_rear_geometry(session: dict) -> None:
+    for dev in session['AVCaptureDevices']:
         name = dev.get('uniqueName')
         if name in NUWA_MIN_FOCUS_MM:
             dev['minimumFocusDistance'] = NUWA_MIN_FOCUS_MM[name]
@@ -335,6 +335,10 @@ def apply_rear_geometry(devices: list[dict]) -> None:
         # both dual (Wide = 1) and triple (Wide = 2) virtual devices.
         client = dev.get('synchronizedStreamsClientBaseZoomFactorsByPortType', {})
         if 'PortTypeBackTelephoto' in client:
+            # Registration is session-wide. On nuwa the donor's AdaptiveCorrection
+            # leaves different vertical shifts on the two Tele/Wide seams. Use
+            # the native image-based provider only in the telephoto overlay.
+            session['AVCaptureDeviceCommonSettings']['PreviewRegistrationType'] = 'Vision'
             ratio = TELE_GESTALT['CMGQWideCameraToTelephotoCameraRelativeZoomFactor']
             client['PortTypeBackTelephoto'] = round(client['PortTypeBack'] * ratio, 4)
         # The donor scale curve describes a different ultra-wide lens. The
@@ -416,7 +420,7 @@ def set_dual_wide_magnification(data: dict, calibration: Path | None = None) -> 
 def patch_session(source: Path, target: Path, calibration: Path) -> dict[str, dict[str, float]]:
     """The AVCaptureSession.plist of an overlay with the magnification of the lenses of one phone."""
     data = plistlib.loads(source.read_bytes())
-    apply_rear_geometry(data['AVCaptureDevices'])
+    apply_rear_geometry(data)
     changed = {}
     for dev in data['AVCaptureDevices']:
         ports = dev.get('synchronizedStreamsBaseZoomFactorOverrides')
@@ -674,6 +678,7 @@ def run_self_test() -> None:
 
         avc_fixture = {
             'AVCaptureDeviceCommonSettings': {
+                'PreviewRegistrationType': 'AdaptiveCorrection',
                 'LensSmudgeDetectionSupported': True,
                 'SmartStyleRenderingVersion': 1,
                 'SemanticRenderingVersion': 5,
@@ -804,9 +809,14 @@ def run_self_test() -> None:
         assert nuwa_zoom_factors(['PortTypeBack', 'PortTypeBackTelephoto'])['PortTypeBackTelephoto'] == 3.1899
         for base in (1.0, 2.0):
             client = {'PortTypeBack': base, 'PortTypeBackTelephoto': base * 3.2}
-            apply_rear_geometry([{'synchronizedStreamsClientBaseZoomFactorsByPortType': client}])
+            tele = copy.deepcopy(avc)
+            tele['AVCaptureDevices'].append({'synchronizedStreamsClientBaseZoomFactorsByPortType': client})
+            apply_rear_geometry(tele)
+            assert tele['AVCaptureDeviceCommonSettings']['PreviewRegistrationType'] == 'Vision'
+            assert transform_avcapture_session(tele)[0] == tele
             assert client == {'PortTypeBack': base, 'PortTypeBackTelephoto': base * 3.1899}
         c = avc['AVCaptureDeviceCommonSettings']
+        assert c['PreviewRegistrationType'] == 'AdaptiveCorrection'
         assert c['LensSmudgeDetectionSupported'] is False
         assert c['SmartStyleRenderingVersion'] == 0
         assert c['SemanticRenderingVersion'] == 0
