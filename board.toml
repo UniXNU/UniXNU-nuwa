@@ -206,6 +206,11 @@ text_fixups = [
   # Use the full 0..1 range for the initial ramp. Once FlipBook stops normal swaps, this
   # panel cannot apply the remaining live CA updates. Preserve the curve, timing and prefs.
   "dyld_shared_cache_arm64e.38,2676dbc,a899d9f288c9e7f2,0800c0f208f0e7f2",
+  # V57AP (24A446) BWPreviewStitcherNode init (+0x3a9 _hidePartialOverCapture):
+  # nuwa's Wide/Ultra ratio (~1.4312) is narrower than the 20:9 extended viewfinder (1.667,
+  # Apple's 1.7 check). Replace `strb w22, [x8]` with `strb wzr, [x8]` so partial Ultra
+  # overcapture stays visible instead of returning OverCaptureStatus=2 ("Not Enough OverCapture").
+  "dyld_shared_cache_arm64e.13,b8f64,16010039,1f010039",
 ]
 # Static switches (owner-staged-apps, owner-dataprotect, uefi-watchdog, timebase-user, cs-lazy,
 # armcpu-edge, armcpu-psci-idle, wifi-aspm, native-ufs-ah8, vsync-fixed, boot-payload-release,
