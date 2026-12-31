@@ -4,6 +4,8 @@
 Use OpenCV (SIFT) and NumPy. For each zoom X save screenshot - to PREFIX-X.ppm
 and camdbg h16 ch immediately before and after to PREFIX-X.pre and PREFIX-X.log.
 X is 05, 1 or 3. Keep position, lighting and content fixed across switches.
+Report extension minus primary at the seam center, the relative scale error
+and the peak displacement predicted by the similarity fit across the seam.
 """
 import argparse
 from pathlib import Path
@@ -69,13 +71,18 @@ def measure(prefix, zoom):
     wider, ratio = ('05', 1.4312) if zoom == '1' else ('1', 3.1899)
     narrow = capture(prefix, zoom)
     reference = features(capture(prefix, wider), 654, 2566, 0.9)
-    primary, count, scale = fit(reference, features(narrow, 654, 2566, 0.9 / ratio), ratio)
-    lines = [f'{zoom}x  primary scale {scale:.4f} ({count} inliers)']
+    primary, count, primary_scale = fit(reference, features(narrow, 654, 2566, 0.9 / ratio), ratio)
+    lines = [f'{zoom}x  primary scale {primary_scale:.4f} ({count} inliers)']
     for name, top, bottom, seam in [('upper', 50, 645, 650), ('lower', 2575, 3150, 2570)]:
         band, count, scale = fit(reference, features(narrow, top, bottom, 0.9 / ratio), ratio)
         # Cancel the common wider-camera reference. Positive is right/down.
-        dx, dy, _ = (band @ np.linalg.inv(primary) - np.eye(3)) @ [720, seam, 1]
-        lines.append(f'{name}  scale {scale:.4f} ({count} inliers)  extension - main ({dx:+.1f}, {dy:+.1f}) px')
+        delta = (band @ np.linalg.inv(primary) - np.eye(3))[:2]
+        dx, dy = delta @ [720, seam, 1]
+        # A scale or rotation error can cancel at the center. For an affine
+        # displacement field the norm along a line peaks at an endpoint.
+        peak = max(np.linalg.norm(delta @ [x, seam, 1]) for x in (0, narrow.shape[1] - 1))
+        lines.append(f'{name}  scale {scale:.4f} ({count} inliers)  extension - main ({dx:+.1f}, {dy:+.1f}) px'
+                     f'  scale error {scale / primary_scale - 1:+.2%}  fitted peak {peak:.1f} px')
     return '\n'.join(lines)
 
 
