@@ -206,6 +206,19 @@ text_fixups = [
   # Use the full 0..1 range for the initial ramp. Once FlipBook stops normal swaps, this
   # panel cannot apply the remaining live CA updates. Preserve the curve, timing and prefs.
   "dyld_shared_cache_arm64e.38,2676dbc,a899d9f288c9e7f2,0800c0f208f0e7f2",
+  # V57AP (24A446) H16ISP tag 0x64 (ISPHallData). Vision needs the timestamped
+  # array, not just the mean lens position in Slot 0. Select nuwa OIS sensors
+  # via Slot 0 +0x1a4 in place of the stream flag; leave the subsequent Slot 13
+  # null check, sample count and conversion to native records intact.
+  "dyld_shared_cache_arm64e.46,67ed8f4,e83f48f9081540391f050071e1310054,e84748f9080140f908a541b9e8310034",
+  # V57AP (24A446) BWPreviewStitcherNode init: shorten the residual correction loop
+  # for both Wide/Ultra and Tele/Wide. The per-frame motion path stays independent.
+  # +0x2c0: request every 7 capture IDs instead of 22 (mov w9, #7). At 4 the next
+  # request can overlap a pending result. The fast path divides by four.
+  "dyld_shared_cache_arm64e.13,b8ddc,c9028052,e9008052",
+  # +0x2c4: smooth a new shift over 5 instead of 21 frames at 30 fps (mov w9, #5).
+  # Keep the native frame-rate scaling, invalid-match handling and switch ramps.
+  "dyld_shared_cache_arm64e.13,b8df0,a9028052,a9008052",
   # V57AP (24A446) BWPreviewStitcherNode init (+0x3a9 _hidePartialOverCapture):
   # nuwa's Wide/Ultra ratio (~1.4312) is narrower than the 20:9 extended viewfinder (1.667,
   # Apple's 1.7 check). Replace `strb w22, [x8]` with `strb wzr, [x8]` so partial Ultra
