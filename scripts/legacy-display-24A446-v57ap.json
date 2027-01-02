@@ -1543,12 +1543,12 @@
   "setNotifyTagMaskGated": 214,
   "setFrameInfoNotificationState": 324,
   "doSwapInfoNotify": 325,
-  "finfoSupportIOSharedQueue": 357,
-  "notifyCrcReady": 359
+  "finfoSupportIOSharedQueue": 357
  },
  "leaves": [
   257,
-  258
+  258,
+  359
  ],
  "bindings": {
   "__ZN25IOMobileFramebufferLegacyC2EPK11OSMetaClass": "0xfffffe000a186f34",

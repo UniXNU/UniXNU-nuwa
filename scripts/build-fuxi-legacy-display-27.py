@@ -106,7 +106,6 @@ PROTOTYPES = {
     'setFrameInfoNotificationState': 'IOReturn setFrameInfoNotificationState(void *,bool)=0',
     'doSwapInfoNotify': 'IOReturn doSwapInfoNotify(void *,const void *)=0',
     'finfoSupportIOSharedQueue': 'bool finfoSupportIOSharedQueue()',
-    'notifyCrcReady': 'IOReturn notifyCrcReady(uint32_t)=0',
 }
 
 by_slot = {slot: name for name, slot in abi['methods'].items()}
@@ -125,7 +124,7 @@ if N and 'swap_info_time' in D:
     FRAME_INFO_BLOCK = (
         '#define NATIVE_LEGACY_FRAME_INFO 1\n'
         f"static constexpr unsigned kLegacyCurrentSwap={D['current']},kLegacySwapInfoTime={D['swap_info_time']};\n"
-        f"static constexpr unsigned kRequestDropReasons={R['drop_reasons']},kRequestSwapInfoA={R['swap_info_a']},kRequestSwapInfoB={R['swap_info_b']};\n"
+        f"static constexpr unsigned kRequestDropReasons={R['drop_reasons']},kRequestSwapInfoB={R['swap_info_b']};\n"
         f"static constexpr unsigned kNotifyAsyncReference={N['async_reference']},kNotifyMask={N['mask']},kNotifyLastTime={N['last_time']};\n"
     )
 else:
