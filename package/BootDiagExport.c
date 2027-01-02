@@ -645,6 +645,43 @@ static int unixnu_frame_log SYSCTL_HANDLER_ARGS {
 }
 static const char d_frame_log[] BDE_DC = "The last 1024 frames: accepted, requested and shown time in 24 MHz ticks";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_frame_log, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_frame_log, "S", d_frame_log);
+static int unixnu_frame_tail SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&native_legacy_frame_log || !&native_legacy_frame_log_count) return ENOTSUP;
+    char out[1536];
+    const uint32_t cnt = __atomic_load_n(&native_legacy_frame_log_count, __ATOMIC_ACQUIRE);
+    const uint32_t n = cnt < 1024u ? cnt : 1024u;
+    const uint32_t start = cnt - n;
+    int at = snprintf(out, sizeof out, "cnt=%u far:", cnt);
+    unsigned far = 0;
+    for (uint32_t i = start; i < cnt && at < (int)sizeof out - 80; ++i) {
+        const uint64_t acc = native_legacy_frame_log[i & 1023u][0];
+        const uint64_t want = native_legacy_frame_log[i & 1023u][1];
+        const uint64_t shw = native_legacy_frame_log[i & 1023u][2];
+        const int64_t dr = want ? (int64_t)(want - acc) / 24000 : 0;
+        const int64_t ds = (int64_t)(shw - acc) / 24000;
+        if (want && (dr > 250 || dr < -250)) {
+            at += snprintf(out + at, sizeof out - (size_t)at, " [%u acc=%llu dr=%lld ds=%lld]",
+                           i, (unsigned long long)(acc / 24000ull), (long long)dr, (long long)ds);
+            if (++far >= 12u) break;
+        }
+    }
+    if (!far) at += snprintf(out + at, sizeof out - (size_t)at, " none");
+    at += snprintf(out + at, sizeof out - (size_t)at, "\ntail:");
+    const uint32_t t0 = cnt > 8u ? cnt - 8u : start;
+    for (uint32_t i = t0; i < cnt && at < (int)sizeof out - 80; ++i) {
+        const uint64_t acc = native_legacy_frame_log[i & 1023u][0];
+        const uint64_t want = native_legacy_frame_log[i & 1023u][1];
+        const uint64_t shw = native_legacy_frame_log[i & 1023u][2];
+        const int64_t dr = want ? (int64_t)(want - acc) / 24000 : 0;
+        const int64_t ds = (int64_t)(shw - acc) / 24000;
+        at += snprintf(out + at, sizeof out - (size_t)at, " [%u acc=%llu req=%llu dr=%lld ds=%lld]",
+                       i, (unsigned long long)(acc / 24000ull), (unsigned long long)(want / 24000ull), (long long)dr, (long long)ds);
+    }
+    return SYSCTL_OUT(req, out, strlen(out) + 1);
+}
+static const char d_frame_tail[] BDE_DC = "Recent and far-dated frames from native_legacy_frame_log (ms, 24 MHz ticks)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_frame_tail, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_frame_tail, "A", d_frame_tail);
 static int unixnu_frames SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     if (!&sheng_frame_gaps) return ENOTSUP;
