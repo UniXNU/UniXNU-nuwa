@@ -12,6 +12,7 @@ Invoked by unixnu.runtime with --request <request.json>:
   - Ath12kWifi userspace (unixnu-wpa_supplicant + fuxi-logdump + WCN7850 firmware)
   - QcaBluetooth userspace (BlueTool + bluetoothd + QcaBTType0.dylib + WCN7850 BT firmware)
   - QcomIris VPU firmware (vpu30_4v.mbn) + Titan 780 ICP firmware (CAMERA_ICP.mbn) + QcomQshSensors pack (sensors/pack.bin)
+  - CMCapture capability overlays + libunixnu_camera_caps.dylib (the same capabilities for the camera interface)
   - V57AP AppSync (UniXNUAppSync.dylib + libunixnu-ldid.dylib + installd/helper/SpringBoard)
   - Merged 16 KiB-signed OS xpc/launchd.plist + owner-trust.bundle
 """
@@ -206,7 +207,7 @@ def merge_launchd_cache(source, daemons, destination, job_environment=None, job_
         if len(matches) != 1:
             raise ValueError(f'expected one OS launchd job for {label}, found {len(matches)}')
         matches[0].setdefault('EnvironmentVariables', {}).update(environment)
-    fields = {'UserName': str, 'EnableTransactions': bool, 'EnablePressuredExit': bool, 'ThrottleInterval': int}
+    fields = {'UserName': str, 'EnableTransactions': bool, 'EnablePressuredExit': bool, 'ThrottleInterval': int, 'ProgramArguments': list}
     for label, changes in (job_overrides or {}).items():
         matches = [jobs[key] for key, job in original['LaunchDaemons'].items() if job.get('Label') == label]
         if len(matches) != 1:
@@ -584,6 +585,35 @@ def build_cellular_agent(device, work, pagesize, request=None):
     }
 
 
+def build_gnss_daemon(device, work, pagesize):
+    """fuxi-gpsd: com.apple.gpsd on the modem's GNSS receiver. It runs in the OS job's place, under its user and service name."""
+    stage = work / 'gnss'
+    bin_dir = stage / 'bin'
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+    binary = bin_dir / 'fuxi-gpsd'
+    run('xcrun', 'clang',
+        '-target', 'arm64e-apple-ios27.0',
+        '-isysroot', sdk,
+        '-O2', '-g0', '-Wall', '-Wextra', '-Werror', '-fobjc-arc', '-framework', 'Foundation',
+        str(device / 'package/fuxi-gpsd.m'),
+        '-o', str(binary))
+    binary.chmod(0o755)
+    ent = stage / 'entitlements.plist'
+    ent.write_bytes(plistlib.dumps({
+        'com.apple.private.security.no-container': True,
+        'platform-application': True,
+    }))
+    run('codesign', '--force', '--sign', '-', '--pagesize', str(pagesize),
+        '--digest-algorithm', 'sha256', '--identifier', 'org.unixnu.fuxi.gpsd',
+        '--entitlements', str(ent), str(binary))
+    return {
+        'bin_dir': bin_dir,
+        'cdhash': verified_cdhash(binary),
+        'job_overrides': {'com.apple.gpsd': {'ProgramArguments': ['/usr/libexec/fuxi-gpsd']}},
+    }
+
+
 def build_debug_ssh(device, work, pagesize):
     stage = work / 'debug-ssh'
     script('build-debug-ssh.py', stage, 'ios27',
@@ -696,12 +726,18 @@ def _runtime_fingerprint(request: dict, device: Path, tree: Path, pagesize: int,
         device / 'scripts/NuwaUICompat.m',
         device / 'scripts/stage-video-firmware.py',
         device / 'scripts/stage-camera-firmware.py',
+        device / 'scripts/stage-audio-firmware.py',
+        device / 'drivers/QcomCs35l41Audio/tools/build_speaker_graph.py',
+        device / '.cache/firmware/nuwa/cs35l41',
+        device / '.cache/firmware/nuwa/audio',
         device / 'scripts/stage-cmcapture-v57.py',
         device / 'scripts/ipsw_remote.py',
         device / 'package/fuxi-logdump.m',
         device / 'package/fuxi-sh.m',
         device / 'package/fuxi-camera-caps.m',
         device / 'package/unixnu-stagedapps.c',
+        device / 'package/fuxi-gpsd.m',
+        device / 'package/FuxiGnss.h',
         device / 'drivers/AppleAuthStore',
         device / 'drivers/QcomSdx70Baseband/userspace',
         device / 'drivers/QcomSdx70Baseband/commcenter',
@@ -725,6 +761,8 @@ def _runtime_fingerprint(request: dict, device: Path, tree: Path, pagesize: int,
 
     for rel in (
         'scripts/build-native-metal-plugin.py',
+        'scripts/data/ios-shader-compiler-inputs.json',
+        'scripts/data/ios-air-fc-manifest.jsonl',
         'scripts/make-gpu-addon.py',
         'scripts/bundle-ipsw-trust.py',
         'scripts/addon-add-dir.py',
@@ -915,6 +953,17 @@ def _build_with_mount(request, out, work, summary, pagesize, device, seed, data_
                 'manifest_source': cell_res['manifest_source'],
             }
 
+        # 4a. GNSS daemon on the modem's receiver, in place of the OS one.
+        job_overrides = dict((bluetooth_report or {}).get('launchd_job_overrides') or {})
+        if request.get('gnss', True) and addon is not None:
+            gnss_res = build_gnss_daemon(device, work, pagesize)
+            candidate = work / 'gnss-addon.bin'
+            script('addon-add-dir.py', addon, candidate, 'bin', gnss_res['bin_dir'])
+            addon = out / 'gpuaddon.bin'
+            candidate.replace(addon)
+            job_overrides.update(gnss_res['job_overrides'])
+            summary['gnss'] = {'cdhash': gnss_res['cdhash']}
+
         # 4b. Debug SSH server (Dropbear) + fuxi-sh diagnostic/live-log shell.
         if request.get('debug_ssh', True) and addon is not None:
             ssh_res = build_debug_ssh(device, work, pagesize)
@@ -957,7 +1006,7 @@ def _build_with_mount(request, out, work, summary, pagesize, device, seed, data_
                     wifi / 'xpc/launchd.plist',
                     {label: {**OS_JOB_ENVIRONMENT.get(label, {}), **(request.get('launchd_job_environment') or {}).get(label, {})}
                      for label in {**OS_JOB_ENVIRONMENT, **(request.get('launchd_job_environment') or {})}},
-                    bluetooth_report.get('launchd_job_overrides') if bluetooth_report else None,
+                    job_overrides,
                 )
             cache_report.update(sign_launchd_cache(wifi / 'xpc/launchd.plist', pagesize=pagesize))
             extra += ['xpc', wifi / 'xpc']

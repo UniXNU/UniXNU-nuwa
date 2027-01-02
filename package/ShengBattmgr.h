@@ -28,6 +28,7 @@ extern "C" {
 #define SHENG_BATTMGR_SHUTDOWN_MV 3350         /* Official Xiaomi 13 Pro (nuwa) live-fdt shutdown-voltage */
 #define SHENG_BATTMGR_THERMAL_MAX_DEFAULT 15u  /* Official fuxi num_thermal_levels = 16 (0..15) */
 #define SHENG_BATTMGR_INPUT_SUSPEND 0x2au
+#define SHENG_BATTMGR_THERMAL_TEMP 0x63u       /* XM_PROP_THERMAL_TEMP, tenths of a degree */
 #define SHENG_BATTMGR_WLS_THERMAL_LEVEL 0x47u  /* XM_PROP_WLSCHARGE_CONTROL_LIMIT (0..15) */
 #define SHENG_BATTMGR_SMART_CHG 0x70u
 #define SHENG_SMART_CHG_NAV_ENABLE 0x03u
@@ -53,7 +54,7 @@ enum {
     BmCycles,
     BmUsbAdapter, BmUsbLimit, BmUsbMax, BmChargeType, BmThermalLevel, BmChargeCurrent,
     BmRealType, BmPowerMax, BmPdVerified, BmAuthentic, BmInputSuspend, BmSmartChg,
-    BmHealth, BmSoh, BmThermalLevelMax, BmFields
+    BmHealth, BmSoh, BmThermalLevelMax, BmThermalTemp, BmFields
 };
 
 typedef struct {
@@ -87,10 +88,9 @@ typedef struct {
     uint8_t wls_thermal_tries;
     uint32_t wls_thermal_sets;
     int32_t wls_thermal_result;
-    uint32_t fcc_wanted, fcc_acked, fcc_in_flight;
-    uint8_t fcc_tries;
-    uint32_t fcc_sets;
-    int32_t fcc_result;
+    int8_t input_wanted, input_acked, input_in_flight;     /* input_suspend: 1 the phone runs on its battery with the cable in */
+    uint8_t input_tries;
+    int32_t input_result;
 } ShengBattmgr;
 
 typedef struct {
@@ -142,7 +142,8 @@ void sheng_battmgr_set_charge_limit(ShengBattmgr *b, uint32_t limit_pct);
 uint32_t sheng_battmgr_thermal_level_max(const ShengBattmgr *b);
 void sheng_battmgr_set_thermal_level(ShengBattmgr *b, int level);
 void sheng_battmgr_set_wls_thermal_level(ShengBattmgr *b, int level);
-void sheng_battmgr_set_fcc_ua(ShengBattmgr *b, uint32_t fcc_ua);
+/* qti_battery_charger.c input_suspend_store: the charger stops drawing from the cable, or draws from it again. */
+void sheng_battmgr_set_input_suspend(ShengBattmgr *b, int on);
 int sheng_battmgr_busy(const ShengBattmgr *b);
 uint32_t sheng_battmgr_enable_request(uint8_t out[SHENG_BATTMGR_ENABLE_BYTES]);
 void sheng_battmgr_refresh(ShengBattmgr *b, int slow);

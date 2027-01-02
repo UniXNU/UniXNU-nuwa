@@ -140,7 +140,7 @@ extern "C" OSObject *native_legacy_default_surface_create(OSObject *,uint32_t,ui
 struct OriginalLegacySwapRequest;
 struct OriginalLegacyStateRequest {{uint32_t skipRequested,requested,skipPowered,powered;uint8_t changed;uint8_t pad[11];}};
 static constexpr unsigned kLegacyVsyncClients={D['vsync_clients']};
-static constexpr unsigned kRequestRect0={R['rect0']},kRequestRect1={R['rect1']},kRequestMasks={R['masks']},kRequestOptions={R['options']},kRequestDims={R['dims']},kRequestSurfaces={R['surfaces']},kRequestNext={R['next']};
+static constexpr unsigned kRequestRect0={R['rect0']},kRequestRect1={R['rect1']},kRequestMasks={R['masks']},kRequestOptions={R['options']},kRequestDims={R['dims']},kRequestSwapInfoA={R['swap_info_a']},kRequestSurfaces={R['surfaces']},kRequestNext={R['next']};
 #define NATIVE_LEGACY_LEAVES(LEAF) {leaves}
 #define NATIVE_LEGACY_DEFAULT_SURFACE 1
 #define NATIVE_LEGACY_CANCEL_SWAPS 1
@@ -342,6 +342,7 @@ thermal_level_source = pkg / 'ThermalLevel.cpp'
 cpufreq_probe_source = pkg / 'CpuFreqProbe.cpp'
 icc_source = pkg / 'FuxiIcc.cpp'
 sm8550_clpc_source = pkg / 'Sm8550Clpc.cpp'
+llcc_source = pkg / 'FuxiLlcc.cpp'
 
 compile_cpp(source, OUT / 'LegacyDisplayProbe.o', extra=['-I', str(pkg)])
 
@@ -522,6 +523,7 @@ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
      OUT / 'ThermalLevel.o', thermal_level_late])
 compile_cpp(cpufreq_probe_source, OUT / 'CpuFreqProbe.o', extra=['-I', str(pkg)])
 compile_cpp(icc_source, OUT / 'FuxiIcc.o', extra=['-I', str(pkg)])
+compile_cpp(llcc_source, OUT / 'FuxiLlcc.o', extra=['-I', str(pkg)])
 compile_cpp(sm8550_clpc_source, OUT / 'Sm8550Clpc.o', extra=['-I', str(pkg)])
 sm8550_clpc_late = OUT / 'Sm8550Clpc.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
@@ -618,7 +620,7 @@ archive = OUT / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)
 run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'original-addresses.o',
      OUT / 'LegacyDisplayProbe.o', OUT / 'LegacyDisplaySupport27.o', OUT / 'BoardClock.o',
-     OUT / 'ThermalProbe.o', thermal_level_late, OUT / 'CpuFreqProbe.o', OUT / 'FuxiIcc.o', sm8550_clpc_late, OUT / 'GpuPowerProbe.o',
+     OUT / 'ThermalProbe.o', thermal_level_late, OUT / 'CpuFreqProbe.o', OUT / 'FuxiIcc.o', OUT / 'FuxiLlcc.o', sm8550_clpc_late, OUT / 'GpuPowerProbe.o',
      gop_late, OUT / 'KeyStoreProbe.o', keyevents_late,
      aes_late, AES_OUT / 'aes-bindings.o', AES_OUT / 'aes-addresses.o', AES_OUT / 'SoftwareAesProbe.o',
      netstack_late])
@@ -655,6 +657,7 @@ sources = [
     pkg / 'ThermalLevel.h',
     pkg / 'ThermalPolicy.h',
     pkg / 'CpuFreqSnapshot.h',
+    pkg / 'FuxiCpuDcvs.h',
     pkg / 'FuxiIcc.h',
     pkg / 'FuxiIccKalama.h',
     pkg / 'QcomRpmh.h',
@@ -664,6 +667,7 @@ sources = [
     sm8550_clpc_source,
     cpufreq_probe_source,
     icc_source,
+    llcc_source,
     gpu_probe_source,
     pkg / 'GpuPowerBoard.h',
     pkg / 'GpuDcvsPolicy.h',

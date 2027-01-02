@@ -48,6 +48,8 @@
 #include <string.h>
 #include "AppsSmmuLock.h"
 #include "CpuFreqSnapshot.h"
+#include "FuxiCpuDcvs.h"
+#define FUXI_ICC_API
 #include "FuxiIcc.h"
 #include "QcomRpmh.h"
 #include "ShengPowerPolicy.h"
@@ -554,18 +556,30 @@ uint32_t encodeBcmCmd(uint32_t voteX, uint32_t voteY, bool commit = true) {
 
 struct fuxi_icc_path *gMemIccDdr = nullptr;
 struct fuxi_icc_path *gMemIccLlcc = nullptr;
+struct fuxi_icc_path *gMemIccQos = nullptr;
+uint32_t gMemLastDdrKBps = 0u, gMemLastLlccKBps = 0u, gMemLastQos = 0u;
+volatile uint32_t gMemFloor = 0u; // kern.unixnu_mem_floor: bit 0 L3, bit 1 LLCC+DDR
+
+extern "C" int fuxi_mem_floor_control(int set, int value) {
+    if (!set) return (int)__atomic_load_n(&gMemFloor, __ATOMIC_RELAXED);
+    if (value < 0 || value > 3) return -2;
+    __atomic_store_n(&gMemFloor, (uint32_t)value, __ATOMIC_RELEASE);
+    return 0;
+}
 
 void initMemBcm() {
     if (!gMemBcmEnabled || gMemBcm.ready) return;
     if (&fuxi_icc_get) {
         gMemIccDdr = fuxi_icc_get("memlat-ddr", FUXI_ICC_MASTER_LLCC, FUXI_ICC_SLAVE_EBI1, FUXI_ICC_TAG_ACTIVE_ONLY);
         gMemIccLlcc = fuxi_icc_get("memlat-llcc", FUXI_ICC_MASTER_APPSS_PROC, FUXI_ICC_SLAVE_LLCC, FUXI_ICC_TAG_ACTIVE_ONLY);
+        gMemIccQos = fuxi_icc_get("memlat-ddrqos", FUXI_ICC_MASTER_LLCC, FUXI_ICC_SLAVE_EBI1, FUXI_ICC_TAG_ACTIVE_ONLY | FUXI_ICC_TAG_PERF_MODE);
         if (gMemIccDdr && gMemIccLlcc) {
             gMemBcm.ready = true;
             return;
         }
         if (gMemIccDdr) { fuxi_icc_put(gMemIccDdr); gMemIccDdr = nullptr; }
         if (gMemIccLlcc) { fuxi_icc_put(gMemIccLlcc); gMemIccLlcc = nullptr; }
+        if (gMemIccQos) { fuxi_icc_put(gMemIccQos); gMemIccQos = nullptr; }
     }
     IODeviceMemory *dbMem = IODeviceMemory::withRange(kCmdDbBase, kCmdDbSize);
     IOMemoryMap *dbMap = dbMem ? dbMem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
@@ -1666,6 +1680,19 @@ void governorThread(void *, wait_result_t) {
                     if (wantL3 > gkL3Max) wantL3 = gkL3Max;
                     if (maxL3 > gkL3Max) maxL3 = gkL3Max;
                 }
+                {
+                    fuxi_mem_request l3Mem = {};
+                    for (unsigned c = 0; c < kCpus; ++c) {
+                        const unsigned dm = (unsigned)kCpuDomain[c];
+                        const uint32_t rk = ready[dm] ? gLevels[dm].khz[cur[dm]] : 0u;
+                        fuxi_memlat_add(&l3Mem, dm, (uint32_t)((uint64_t)rk * cpuBusy[c] / 1000u));
+                    }
+                    if (__atomic_load_n(&gMemFloor, __ATOMIC_RELAXED) & 1u) l3Mem.l3_khz = FUXI_LAUNCH_L3_KHZ;
+                    unsigned memL3At = 0;
+                    while (memL3At + 1u < gL3Levels.count && gL3Levels.khz[memL3At] < l3Mem.l3_khz) ++memL3At;
+                    if (memL3At > maxL3) memL3At = maxL3;
+                    if (memL3At > wantL3) wantL3 = memL3At;
+                }
                 if (wantL3 > l3Cur) {
                     l3Cur = wantL3; l3DownNs = 0; setL3Level(l3Cur);
                 } else if (wantL3 < l3Cur) {
@@ -1769,7 +1796,42 @@ void governorThread(void *, wait_result_t) {
                 wantTier = maxMemTier;
                 ++gMemBcm.clamps;
             }
-            if (wantTier > memTier) {
+            if (gMemIccDdr && gMemIccLlcc) {
+                fuxi_mem_request memWant = {};
+                for (unsigned c = 0; c < kCpus; ++c) {
+                    const unsigned d = (unsigned)kCpuDomain[c];
+                    const uint32_t ranKHz = ready[d] ? gLevels[d].khz[cur[d]] : 0u;
+                    fuxi_memlat_add(&memWant, d, (uint32_t)((uint64_t)ranKHz * cpuBusy[c] / 1000u));
+                }
+                const uint32_t memFloor = __atomic_load_n(&gMemFloor, __ATOMIC_RELAXED);
+                if (memFloor & 2u) {
+                    memWant.llcc_khz = FUXI_LAUNCH_LLCC_KHZ;
+                    memWant.ddr_khz = FUXI_LAUNCH_DDR_KHZ;
+                }
+                if (gMemThermalActive && memWant.ddr_khz > 2736000u) memWant.ddr_khz = 2736000u;
+                // dcvs_icc.c commit_icc_freq: DDR bus-width 4 B, LLCC bus-width 16 B; floor to CLPC tier.
+                static const uint32_t kTierKBps[3] CF_RO_CONST = {0u, 34400000u, 68800000u};
+                const uint32_t tierTarget = (wantTier < 3u) ? kTierKBps[wantTier] : kTierKBps[2];
+                const uint32_t ddrKBps = memWant.ddr_khz * 4u > tierTarget ? memWant.ddr_khz * 4u : tierTarget;
+                const uint32_t llccKBps = memWant.llcc_khz * 16u > tierTarget ? memWant.llcc_khz * 16u : tierTarget;
+                if (&fuxi_icc_retry) fuxi_icc_retry();
+                if (ddrKBps != gMemLastDdrKBps || llccKBps != gMemLastLlccKBps) {
+                    const int e1 = fuxi_icc_set_bw(gMemIccDdr, 0u, ddrKBps);
+                    const int e2 = fuxi_icc_set_bw(gMemIccLlcc, 0u, llccKBps);
+                    if (e1 == 0 && e2 == 0) {
+                        gMemLastDdrKBps = ddrKBps;
+                        gMemLastLlccKBps = llccKBps;
+                        gMemBcm.tier = wantTier;
+                        memTier = wantTier;
+                        ++gMemBcm.sends;
+                    } else {
+                        ++gMemBcm.fails;
+                    }
+                }
+                if (gMemIccQos && memWant.ddr_qos != gMemLastQos) {
+                    if (fuxi_icc_set_bw(gMemIccQos, 0u, memWant.ddr_qos) == 0) gMemLastQos = memWant.ddr_qos;
+                }
+            } else if (wantTier > memTier) {
                 memDownNs = 0;
                 if (applyMemBcmTier(wantTier)) memTier = wantTier;
             } else if (wantTier < memTier) {

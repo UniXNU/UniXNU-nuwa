@@ -7,6 +7,8 @@ images/BTFM.bin (FAT16), and images/NON-HLOS.bin (FAT16):
   - a740_zap.mbn      (odm/firmware/a740_zap.mbn)
   - vpu30_4v.mbn      (odm/firmware/vpu30_4v.mbn)
   - CAMERA_ICP.mbn    (odm/firmware/CAMERA_ICP.mbn)
+  - cs35l41/*         (odm/firmware/{cs35l41-dsp1-spk-prot.wmfw,{T,B}-cs35l41-dsp1-spk-prot.bin,{T,B}-{music,handfree}.txt})
+  - audio/*           (odm/etc/{acdbdata/Tutu/Tutu_acdb_cal.acdb,dolby/dax-default.xml,audio_policy_engine_stream_volumes.xml})
   - a740_sqe.fw       (vendor/firmware/a740_sqe.fw)
   - gmu_gen70200.bin  (vendor/firmware/gmu_gen70200.bin)
   - sensors-pack.bin  (built from odm/etc/sensors/config/*.json via QcomQshSensors/scripts/make-sensor-pack.py)
@@ -40,6 +42,16 @@ PINNED_FILES = {
     'CAMERA_ICP.mbn': (520856, '3932e860ae774fc3e9e682ab5708b8dd913d02c4eaff28ab38e5952def9cd83d'),
     'a740_sqe.fw': (76724, '96fee336424b139100fc60b5b45a907360e4b3936d7e1d00406b9bd80ca48473'),
     'gmu_gen70200.bin': (66844, '1a2a419c39046d3141fc5fed5aa7f971de2db40cc7a1d89693c3e26fad64dd98'),
+    'cs35l41/cs35l41-dsp1-spk-prot.wmfw': (34068, 'c11cb3e25825c673a955a3519370ad77fbcd8bcf68808e8e34140a70caefcec4'),
+    'cs35l41/T-cs35l41-dsp1-spk-prot.bin': (5516, '1a19f41d89428d19eae6ab44ce79dc0a9cdd73d276344d38a9f2503ced27b576'),
+    'cs35l41/B-cs35l41-dsp1-spk-prot.bin': (5516, '67a3023c8c616f828961b0a649d39c7923d36029ffdf5e98dcc85c891189ded7'),
+    'cs35l41/T-music.txt': (86, 'bb4c7c68afd71f1686615fd98743cbbf61561d03c5f9a8b92cd7d867f2f1cbc0'),
+    'cs35l41/B-music.txt': (86, '708b54d9b7069973c88d58eb771c82a46e2477bb3561d82f491f7ad5697ef99d'),
+    'cs35l41/T-handfree.txt': (98, 'd5933b00c250e62a095b8f48b5aceda838b19d378aa30b20bf820ccc792f1b18'),
+    'cs35l41/B-handfree.txt': (97, '38c334efb8227484e230cb13ee3a52cbf26c7c1adc5b5b8c9b030e18973aa240'),
+    'audio/Tutu_acdb_cal.acdb': (2862202, '12172d4ea7156ab3b3de7c05463ee47be53d79ca4c7e7a983a69e95a27faedce'),
+    'audio/dax-default.xml': (89811, 'f77c5f8aa6424f33a1f368d2e9941b9b3a95a61403a963eb93c7fce4ce8f91f0'),
+    'audio/audio_policy_engine_stream_volumes.xml': (19028, '4b12da6d16b076f85f6c84ef87876fcef5252d6e2ae7fa817975e406f3051037'),
     'qca/hmtbtfw20.tlv': (None, 'e757354efe4af4260b47ca98da9023e8d90120f3652e836dfb2b72c5d9fb2720'),
     'qca/hmtnv20.bin': (None, '8c54ce84da45b71d8d5ec4063cd3d508a4083e0dd0dfb9e11fb7baed383a51e4'),
     'kiwi/amss20.bin': (5890112, 'cc25a432aa19e71e8503b424c9a52be952f6dd1d2f93f38f1ff754f748d97667'),
@@ -48,6 +60,11 @@ PINNED_FILES = {
     'kiwi/regdb_xiaomi.bin': (24278, '26fc3ac9bebd438cd3d4731680c1cc6925cef5e7cadcb3a3e9b0986c900cd6d4'),
     'kiwi/qdss_trace_config_v2.cfg': (4911, '78d6899c2f3ac733eb2d6d64d8a81dd4121377cfa367d6603b4dcfd93a56cdca'),
 }
+
+# Speaker amplifier Protection firmware, tuning and use case parameter sets.
+AMP_FILES = tuple(rel.split('/', 1)[1] for rel in PINNED_FILES if rel.startswith('cs35l41/'))
+# Sources of the stock speaker graph, by their place in odm.
+AUDIO_FILES = ('etc/acdbdata/Tutu/Tutu_acdb_cal.acdb', 'etc/dolby/dax-default.xml', 'etc/audio_policy_engine_stream_volumes.xml')
 
 SPARSE_MAGIC = 0xED26FF3A
 CHUNK_RAW = 0xCAC1
@@ -323,7 +340,8 @@ def main() -> None:
         extract_erofs_files(
             odm_img,
             odm_dir,
-            ['firmware/a740_zap.mbn', 'firmware/vpu30_4v.mbn', 'firmware/CAMERA_ICP.mbn'],
+            ['firmware/a740_zap.mbn', 'firmware/vpu30_4v.mbn', 'firmware/CAMERA_ICP.mbn',
+             *(f'firmware/{name}' for name in AMP_FILES), *AUDIO_FILES],
         )
         odm_img.unlink(missing_ok=True)
         extract_erofs_files(vendor_img, vendor_dir, ['firmware/a740_sqe.fw', 'firmware/gmu_gen70200.bin'])
@@ -333,6 +351,8 @@ def main() -> None:
             (odm_dir / 'firmware/a740_zap.mbn', CACHE_DIR / 'a740_zap.mbn'),
             (odm_dir / 'firmware/vpu30_4v.mbn', CACHE_DIR / 'vpu30_4v.mbn'),
             (odm_dir / 'firmware/CAMERA_ICP.mbn', CACHE_DIR / 'CAMERA_ICP.mbn'),
+            *((odm_dir / 'firmware' / name, CACHE_DIR / 'cs35l41' / name) for name in AMP_FILES),
+            *((odm_dir / rel, CACHE_DIR / 'audio' / Path(rel).name) for rel in AUDIO_FILES),
             (vendor_dir / 'firmware/a740_sqe.fw', CACHE_DIR / 'a740_sqe.fw'),
             (vendor_dir / 'firmware/gmu_gen70200.bin', CACHE_DIR / 'gmu_gen70200.bin'),
         ]

@@ -308,7 +308,8 @@ constexpr Rail kRails[] = {{"smpg5", 850, 0x6a7}, {"ldob15", 1800, 0}, {"smpg2",
 constexpr uint64_t kRscDrv = 0x17a20000, kRscTcs = 0xd00, kCmdDb = 0x81c60000, kCmdDbSize = 0x20000;
 
 // The bandwidth of the PCIe link. pci-msm.c votes ICC_AVG_BW and ICC_PEAK_BW, 500 and 800 kB/s, while the link is up; the WLAN platform
-// driver adds the row of qcom,bus-bw-cfg for the traffic (stock SM8550 DTB, chip_cfg@1, PCIe 0). The fourth of nine rows applies at all times.
+// driver adds the row of qcom,bus-bw-cfg for the traffic (stock DTB of OS2.0.203.0.VMCCNXM, chip_cfg@1, the entry of the PCIe 0
+// device). The fourth of its nine rows applies here at all times: up to it the peaks are those of the idle row.
 struct PcieBandwidth {char name[10]; uint16_t src, dst; uint32_t avg, peak;};
 constexpr PcieBandwidth kPcieBandwidth[] = {
     {"pcie0", FUXI_ICC_MASTER_PCIE_0, FUXI_ICC_SLAVE_EBI1, 500, 800},

@@ -35,3 +35,5 @@ fuxi-ls-store-ready.patch
 nuwa-pmuv3-perfcontrol.patch
 nuwa-3cluster-topology.patch
 nuwa-work-interval-ctl.patch
+fuxi-log-tap.patch
+fuxi-disable-execs.patch

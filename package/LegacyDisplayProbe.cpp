@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Xiaomi 13 (fuxi) GOP framebuffer and AppleKeyStore display probe for iOS 27 (24A446).
+#include "FuxiCanvas.h"
+extern "C" int fuxi_mm_display_clock(uint32_t mhz) __attribute__((weak_import));
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
@@ -41,6 +43,7 @@ extern "C" volatile uint32_t fuxi_netstack_opens, fuxi_netstack_props;
 extern "C" void native_keystore_probe(void);
 extern "C" void sheng_thermal_probe(void);
 extern "C" void sheng_cpufreq_probe(void);
+extern "C" void fuxi_llcc_start(void);   // FuxiLlcc.cpp
 extern "C" void sheng_thermal_level_probe(void);
 extern "C" void sheng_gpu_power_probe(void);
 extern "C" void sheng_board_clock_probe(void) __attribute__((weak_import));
@@ -90,7 +93,7 @@ extern "C" volatile uint32_t native_cpufreq_gov[9] __attribute__((weak_import));
 extern "C" unsigned sheng_thermal_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
 extern "C" volatile uint32_t sheng_thermal_pressure_level __attribute__((weak_import));
 extern "C" volatile int32_t native_thermal_level_state __attribute__((weak_import));
-extern "C" volatile int32_t native_charge_thermal_stats[16] __attribute__((weak_import));
+extern "C" volatile int32_t native_charge_thermal_stats[18] __attribute__((weak_import));
 extern "C" volatile int32_t native_charger_stats[16] __attribute__((weak_import));
 extern "C" volatile uint32_t armcpu_cpu_init_completed __attribute__((weak_import));
 extern "C" volatile int32_t armcpu_psci[4] __attribute__((weak_import));
@@ -631,6 +634,21 @@ __attribute__((noreturn, noinline)) void native_legacy_backend_guard(unsigned sl
           native_legacy_prepare_reason, native_legacy_prepare_attempts);
 }
 
+// The size iOS renders at (FuxiCanvas.h). The DPU fetches more lines than it sends, so its core clock follows Linux dpu_plane.c
+// _dpu_plane_calc_clk: panel width x lines sent x refresh rate x fetched lines / shown lines, rounded up to the rates of the clock.
+extern "C" bool native_legacy_canvas(uint32_t consoleWidth, uint32_t consoleHeight, uint32_t *width, uint32_t *height) {
+    uint32_t w = 0, h = 0;
+    if (consoleWidth != FUXI_PANEL_W || consoleHeight != FUXI_PANEL_H || !fuxi_canvas(&w, &h) || !&fuxi_mm_display_clock) return false;
+    uint32_t mhz = 0;
+    if (!PE_parse_boot_argn("fuxi-canvas-mhz", &mhz, sizeof(mhz))) mhz = 514;
+    const int error = fuxi_mm_display_clock(mhz);
+    printf("NativeLegacyDisplay: canvas %ux%u, display clock %u MHz error %d\n", w, h, mhz, error);
+    if (error) return false;
+    *width = w;
+    *height = h;
+    return true;
+}
+
 void native_legacy_display_probe(void) {
     if (native_legacy_stage) return;
     native_legacy_stage = 1;
@@ -856,13 +874,13 @@ static void fuxiStallDiagThread(void *, wait_result_t) {
             if (&sheng_thermal_row) {
                 char tbuf[192];
                 if (sheng_thermal_row(0u, tbuf, (unsigned)sizeof tbuf) > 0u) {
-                    printf("[fuxi-snap-therm t=%us] %s | lvl=%u(st=%d) vskin=%d fcc=%d/%d usb=%dmV/%dmA\n",
+                    printf("[fuxi-snap-therm t=%us] %s | lvl=%u(st=%d) vskin=%d chglvl=%d/%d usb=%dmV/%dmA\n",
                            sec, tbuf,
                            &sheng_thermal_pressure_level ? sheng_thermal_pressure_level : 0u,
                            &native_thermal_level_state ? (int)native_thermal_level_state : -1,
                            &native_charge_thermal_stats ? (int)native_charge_thermal_stats[1] : -1,
+                           &native_charge_thermal_stats ? (int)native_charge_thermal_stats[7] : -1,
                            &native_charge_thermal_stats ? (int)native_charge_thermal_stats[8] : -1,
-                           &native_charge_thermal_stats ? (int)native_charge_thermal_stats[9] : -1,
                            &native_charger_stats ? (int)native_charger_stats[6] : -1,
                            &native_charger_stats ? (int)native_charger_stats[7] : -1);
                 }
@@ -1303,6 +1321,7 @@ void native_legacy_display_late_probe(void) {
                         }
                         sheng_thermal_probe();
                         sheng_thermal_level_probe();
+                        fuxi_llcc_start();
                         sheng_cpufreq_probe();
                         // Bring up Adreno 740 and publish AGXAccelerator BEFORE launchd/backboardd starts
                         // so CARenderServer discovers Metal on its very first IOServiceMatching("IOAcceleratorES").

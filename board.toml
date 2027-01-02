@@ -148,6 +148,10 @@ root_policies = "{tree}/build/sheng-source-storage/root-policies.bin"
 text_fixups = [
   # V57AP (iPhone 17) QuartzCore -[CASecureIndicatorLayer _copyRenderLayer:layerFlags:commitFlags:]
   "dyld_shared_cache_arm64e.01,416f058,21020054,11000014",
+  # V57AP (24A446) QuartzCore CA::Display::MaxEarlyWakeupOffset() returns 0: apps wake together with the compositor and every frame has the
+  # whole refresh. Woken earlier (4 ms here, 1 ms on 120 Hz iPhones), a frame that takes about that long makes the compositor's pass or misses it at
+  # random: two frames in one refresh, none in the next.
+  "dyld_shared_cache_arm64e.01,40b9ac0,000140f9,000080d2",
   # V57AP (iPhone 17) UIKitCore -[UIKeyboardInputModeController isDictationLanguageEnabled:]
   "dyld_shared_cache_arm64e.01,4c8e65c,17010037,08000014",
   # V57AP (iPhone 17) UIKitCore -[UIDictationController init]
@@ -166,6 +170,9 @@ text_fixups = [
   # (freezer_app_ranking_model.mlmodelc absent on 24A446), branch to clean epilogue 0x1000b78e0 instead of
   # passing nil to +[NSURL fileURLWithPath:] (restores functional dasd under lite=0 & fixes Preferences XPC hang).
   "dasd,b7748,400200b4,c00c00b4",
+  # V57AP (24A446) locationd, choice of the GNSS backend by model: an iPhone 17 goes to Apple's PDS service in the modem, which Qualcomm's own modem
+  # firmware does not have. The test for com.apple.gpsd models -> yes at this one place, so locationd uses fuxi-gpsd (package/fuxi-gpsd.m).
+  "locationd,176e0dc,9674a897,20008052",
   # V57AP (24A446) WeatherUI -[MetalDeviceInfo supportXR10ForDevice:] & -[MetalDeviceInfo supportXR10]:
   # hardcoded mov w0, #1; ret -> mov w0, #0; ret so WeatherUI uses native sRGB (Adreno 740 has no HW XR10).
   "dyld_shared_cache_arm64e.28,39663e8,20008052,00008052",
@@ -239,6 +246,7 @@ kernel_args = [
   "native-source-storage=1",
   "native-ufs-root=1",
   "data-persist=2",
+  "platform-sleep=1",
   "-apfs_shared_datavolume",
   "smp=1",
   "armcpu-spi-ipi=1",
@@ -312,7 +320,7 @@ wifi_launchd_cache = true
 wifi_bin_prefix = "wifi-bin"
 bluetooth_tool = "scripts/build-bluetooth-userspace.py"
 bluetooth_target = "ios27"
-firmware_tools = ["scripts/stage-video-firmware.py", "scripts/stage-camera-firmware.py"]
+firmware_tools = ["scripts/stage-video-firmware.py", "scripts/stage-camera-firmware.py", "scripts/stage-audio-firmware.py"]
 appsync = true
 apple_auth_compat = true
 cellular = true
@@ -354,7 +362,6 @@ kernel-ctrr-to-be-enabled = 0
 
 [adt.defaults.u32]
 vmm-present = 1
-sleep-disabled = 1
 "aod-max-mem" = 300
 "kern.maxvnodes" = 66560
 # Stock V57AP /defaults VM_PAGER_FREEZER_WITH_SWAP (0x20); overridable via boot-arg vm_compressor=.
