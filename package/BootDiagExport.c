@@ -800,7 +800,7 @@ static int unixnu_haptics_boost SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
     return &fuxi_haptics_boost_control ? unixnu_sleep_int(oidp, req, fuxi_haptics_boost_control) : ENOTSUP;
 }
-static const char d_haptics_boost[] BDE_DC = "Soft-knee small-signal boost in Q8 (256=1.0x linear..1536=6.0x; exact 1.0x at full scale)";
+static const char d_haptics_boost[] BDE_DC = "Linear envelope AGC max boost in Q8 (256=1.0x..1536=6.0x; pure sine capped at gain ceiling)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_haptics_boost, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_haptics_boost, "I", d_haptics_boost);
 
 /* TMP_CAMDBG: temporary live camera MMIO/bisect debug sysctl (removed after bring-up) */
