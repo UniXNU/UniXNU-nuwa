@@ -76,6 +76,8 @@ int qcom_dsi_backlight_aod_doze(bool enter) __attribute__((weak_import));
 uint64_t native_legacy_flipbook_next_cont(void) __attribute__((weak_import));
 int native_legacy_flipbook_service(int waitIfClose, int keepDoze) __attribute__((weak_import));
 void native_legacy_flipbook_clear(void) __attribute__((weak_import));
+bool qcom_dpu9_tx_idle(void) __attribute__((weak_import));
+bool qcom_dsi0_wait_idle(uint32_t timeout_us) __attribute__((weak_import));
 void fuxi_hid_send_wake_pulse(void) __attribute__((weak_import));
 void fuxi_touch_note_wake_pulse(void) __attribute__((weak_import));
 void qcom_pmic_flash_sleep_quiesce(void) __attribute__((weak_import));
@@ -418,8 +420,21 @@ void quiesceDrivers() {
     __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
     if (&sheng_gpu_sleep_quiesce) sheng_gpu_sleep_quiesce();
     if (&fuxi_mm_display_sleep && (!panelOn() || (aodHold && gAodParkMmEnabled))) {
-        gDisplayRc = fuxi_mm_display_sleep(1);
-        __atomic_fetch_add(&gDisplaySleeps, 1u, __ATOMIC_RELAXED);
+        bool dispIdle = true;
+        for (unsigned w = 0; w < 100u; ++w) {
+            const bool txOk = !&qcom_dpu9_tx_idle || qcom_dpu9_tx_idle();
+            const bool dsiOk = !aodHold || !&qcom_dsi0_wait_idle || qcom_dsi0_wait_idle(0u);
+            if (txOk && dsiOk) { dispIdle = true; break; }
+            dispIdle = false;
+            IOSleep(1);
+        }
+        if (dispIdle) {
+            gDisplayRc = fuxi_mm_display_sleep(1);
+            __atomic_fetch_add(&gDisplaySleeps, 1u, __ATOMIC_RELAXED);
+        } else {
+            gDisplayRc = -EBUSY;
+            IOLog("[fuxi-sleep] skip mm park: display tx/dsi busy\n");
+        }
     }
     if (&sheng_cpufreq_sleep_quiesce) sheng_cpufreq_sleep_quiesce();
     __atomic_store_n(&gDriversQuiesced, 1u, __ATOMIC_RELEASE);
