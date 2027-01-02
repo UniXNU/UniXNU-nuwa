@@ -793,8 +793,15 @@ static int unixnu_haptics_gain SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
     return &fuxi_haptics_gain_control ? unixnu_sleep_int(oidp, req, fuxi_haptics_gain_control) : ENOTSUP;
 }
-static const char d_haptics_gain[] BDE_DC = "Strength of iOS's haptic waveforms, 0..32767 for 0..7200 mV, from the next waveform on";
+static const char d_haptics_gain[] BDE_DC = "Strength of iOS's haptic waveforms, 0..32767 for 0..8000 mV (nuwa), from the next waveform on";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_haptics_gain, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_haptics_gain, "I", d_haptics_gain);
+extern int fuxi_haptics_boost_control(int set, int value) __attribute__((weak_import));
+static int unixnu_haptics_boost SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &fuxi_haptics_boost_control ? unixnu_sleep_int(oidp, req, fuxi_haptics_boost_control) : ENOTSUP;
+}
+static const char d_haptics_boost[] BDE_DC = "Soft-knee small-signal boost in Q8 (256=1.0x linear..1536=6.0x; exact 1.0x at full scale)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_haptics_boost, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_haptics_boost, "I", d_haptics_boost);
 
 /* TMP_CAMDBG: temporary live camera MMIO/bisect debug sysctl (removed after bring-up) */
 static int unixnu_fuxi_cam_dbg SYSCTL_HANDLER_ARGS {
