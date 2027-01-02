@@ -94,7 +94,8 @@ enum {
     FUXI_ADC5_WLAN_SID             = 1u, FUXI_ADC5_WLAN_CH      = 0x46u,
     FUXI_ADC5_PA1_SID              = 1u, FUXI_ADC5_PA1_CH       = 0x47u,
     FUXI_ADC5_REAR_TOF_SID         = 1u, FUXI_ADC5_REAR_TOF_CH  = 0x48u,
-    FUXI_ADC5_CHG0_SID             = 1u, FUXI_ADC5_CHG0_CH      = 0x49u,
+    /* nuwa live-fdt.dts maps charger_therm0 to 0x749 (pm8550b_wls_therm); 0x149 does not exist on nuwa. */
+    FUXI_ADC5_CHG0_SID             = 7u, FUXI_ADC5_CHG0_CH      = 0x49u,
     FUXI_ADC5_USB_SID              = 7u, FUXI_ADC5_USB_CH       = 0x47u,
     FUXI_ADC5_WLS_SID              = 7u, FUXI_ADC5_WLS_CH       = 0x49u,
     FUXI_ADC5_WIFI_SID             = 7u, FUXI_ADC5_WIFI_CH      = 0x4du,
