@@ -26,6 +26,8 @@ extern int fuxi_sleep_after_control(int set, int value) __attribute__((weak_impo
 extern int fuxi_sleep_test_control(int set, int value) __attribute__((weak_import));
 extern int fuxi_sleep_modem_wake_control(int set, int value) __attribute__((weak_import));
 extern int fuxi_sleep_aod_control(int set, int value) __attribute__((weak_import));
+extern int fuxi_sleep_usb_hold_control(int set, int value) __attribute__((weak_import));
+extern void fuxi_sleep_sync_allowed(void) __attribute__((weak_import));
 extern int fuxi_sleep_ack(void) __attribute__((weak_import));
 extern int fuxi_sleep_text(char *text, unsigned capacity) __attribute__((weak_import));
 extern int qcom_dsi_backlight_debug_text(char *out, unsigned capacity) __attribute__((weak_import));
@@ -269,6 +271,7 @@ static int unixnu_usb_pause SYSCTL_HANDLER_ARGS {
     uint64_t span = 0;
     nanoseconds_to_absolutetime((uint64_t)seconds * 1000000000ull, &span);
     fuxi_usb_pause_until = seconds ? now + span : 1;
+    if (&fuxi_sleep_sync_allowed) fuxi_sleep_sync_allowed();
     return 0;
 }
 static const char d_usb_pause[] BDE_DC = "Seconds for which the phone runs on its battery with the cable in, at most 7200; ends at 15 %";
@@ -594,14 +597,20 @@ static int unixnu_aod_sleep SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
     return &fuxi_sleep_aod_control ? unixnu_sleep_int(oidp, req, fuxi_sleep_aod_control) : ENOTSUP;
 }
+static int unixnu_usb_sleep_hold SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &fuxi_sleep_usb_hold_control ? unixnu_sleep_int(oidp, req, fuxi_sleep_usb_hold_control) : ENOTSUP;
+}
 static const char d_bl_stat[] BDE_DC = "Backlight, panel and DSI0 diagnostic state";
 static const char d_bl_kick[] BDE_DC = "1=exit Doze+refresh+DBV, 2=DCS 0x29 wake, 3=DCS 0x28->0x29, 4=enter Doze";
 static const char d_aod_mode[] BDE_DC = "HW Doze mode (0=off, 1=HS, 2=LP)";
 static const char d_aod_sleep[] BDE_DC = "AOD S3 mask (bit0=hold, bit1=park mm)";
+static const char d_usb_sleep_hold[] BDE_DC = "Hold system awake while an external USB host is attached (0 off, 1 on; boot-arg usb-sleep-hold)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_bl_stat, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_bl_stat, "A", d_bl_stat);
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_bl_kick, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_bl_kick, "I", d_bl_kick);
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_aod_mode, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_aod_mode, "I", d_aod_mode);
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_aod_sleep, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_aod_sleep, "I", d_aod_sleep);
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_usb_sleep_hold, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_usb_sleep_hold, "I", d_usb_sleep_hold);
 static int unixnu_soc_sleep SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     return &fuxi_soc_sleep_text ? unixnu_sleep_string(req, fuxi_soc_sleep_text) : ENOTSUP;

@@ -88,6 +88,8 @@ int sheng_wifi_wow_armed(void) __attribute__((weak_import));
 void sheng_bt_sleep_resume(void) __attribute__((weak_import));
 void sheng_bt_sleep_rx_mask(int masked) __attribute__((weak_import));        // BluetoothProbe.cpp
 void qcom_dwc3_sleep_resume(void) __attribute__((weak_import));              // QcomDwc3.cpp
+bool qcom_dwc3_usb_host_attached(void) __attribute__((weak_import));         // QcomDwc3.cpp
+extern volatile uint64_t fuxi_usb_pause_until __attribute__((weak_import));  // ShengBattery.cpp / BootDiagExport.c
 void sheng_audio_sleep_resume(void) __attribute__((weak_import));            // AudioProbe.cpp
 void fuxi_haptics_sleep_quiesce(void) __attribute__((weak_import));          // FuxiHapticsProbe.cpp
 void fuxi_haptics_sleep_resume(void) __attribute__((weak_import));
@@ -109,8 +111,8 @@ void boot_reset_psci_emergency(void) __attribute__((weak_import));
 
 // [0] state (0 unused, 1 probing, 2 registered, negative error), [1] prepares, [2] restores,
 // [3] button wakes, [4] touch wakes, [5] rejected checks, [6] last wake intid, [7] RTC alarm wakes, [8] modem wakes,
-// [9] sleeps ended before the wait by an event a driver had already taken
-volatile int32_t native_sleep_board_stats[10];
+// [9] sleeps ended before the wait by an event a driver had already taken, [10] Wi-Fi wakes
+volatile int32_t native_sleep_board_stats[11];
 // Sleep stats and the sleeping flag read by ThermalProbe, ThermalLevel, GpuPowerProbe, CpuFreqProbe and ArmCpu.
 volatile int32_t sheng_sleep_stats[8];
 volatile uint32_t sheng_system_sleeping;
@@ -120,6 +122,8 @@ int fuxi_sleep_after_control(int set, int value);
 int fuxi_sleep_test_control(int set, int value);
 int fuxi_sleep_modem_wake_control(int set, int value);
 int fuxi_sleep_aod_control(int set, int value);
+int fuxi_sleep_usb_hold_control(int set, int value);
+void fuxi_sleep_sync_allowed(void);
 int fuxi_sleep_ack(void);
 int fuxi_sleep_text(char *text, unsigned capacity);
 }
@@ -186,8 +190,31 @@ bool gSleepVotes;                              // platform-sleep-votes=1: the ba
 bool gAodSleepHoldEnabled = true;              // aod-sleep-hold=1 (default): keep OLED lit in HW Doze during AOD S3
 bool gAodParkMmEnabled = true;                 // aod-park-mm=1 (default): park MDP/PLL0/ICC/MM rails during AOD S3
 bool gAodSleepHold;                            // current/last S3 entered while holding AOD Doze
+volatile uint32_t gUsbSleepHold = 1u;          // usb-sleep-hold=1 (default): hold awake while a USB host is enumerated
+volatile uint32_t gUsbSleepVeto;               // current sleep vetoed due to USB host attach race
+volatile uint32_t gUsbSleepVetoes;             // total sleep vetoes due to USB host attach race
 uint32_t gDisplaySleeps, gAodSleeps;
 uint32_t gWakePulsesBeforeSleep, gTouchWakePulses;
+
+bool usbPausedNow() {
+    if (!&fuxi_usb_pause_until) return false;
+    const uint64_t until = __atomic_load_n(&fuxi_usb_pause_until, __ATOMIC_ACQUIRE);
+    return until > 1ull && until > mach_continuous_time();
+}
+
+bool usbHostAttachedNow() {
+    return &qcom_dwc3_usb_host_attached && qcom_dwc3_usb_host_attached();
+}
+
+bool usbHostBlocksSleep() {
+    return __atomic_load_n(&gUsbSleepHold, __ATOMIC_ACQUIRE) != 0u && !usbPausedNow() && usbHostAttachedNow();
+}
+
+void syncSleepAllowed() {
+    if (sheng_sleep_stats[0] != 2 || __atomic_load_n(&gTestBusy, __ATOMIC_ACQUIRE)) return;
+    const uint32_t allow = (gAuto != 0u && !usbHostBlocksSleep()) ? 1u : 0u;
+    __atomic_store_n(&arm64_platform_sleep_allowed, allow, __ATOMIC_RELEASE);
+}
 
 // While iOS may not sleep by itself, every sleep is a test's and ends within its seconds, with the watchdog left armed; that covers a
 // sleep that begins after its test gave up waiting for it.
@@ -238,6 +265,15 @@ uint32_t secondsToWake() {
 // On the boot core with interrupts masked, the other cores off.
 void fuxiSleepPrepare(void) {
     gWakeSource = FuxiWakeNone;
+    if (__atomic_load_n(&gUsbSleepVeto, __ATOMIC_ACQUIRE) ||
+        (!__atomic_load_n(&gTestBusy, __ATOMIC_ACQUIRE) && usbHostBlocksSleep())) {
+        __atomic_store_n(&gUsbSleepVeto, 1u, __ATOMIC_RELEASE);
+        __atomic_fetch_add(&gUsbSleepVetoes, 1u, __ATOMIC_RELAXED);
+        gRtcRc = 0;
+        gIpccEntered = false;
+        gRscBusy = false;
+        return;
+    }
     const uint32_t after = secondsToWake();
     gRtcRc = after ? fuxi_rtc_alarm_arm(after + kRtcMargin) : 0;
     for (unsigned tries = 0; gRtcRc && tries < 3; ++tries) gRtcRc = fuxi_rtc_alarm_arm(after + kRtcMargin);
@@ -261,6 +297,10 @@ void fuxiSleepPrepare(void) {
 // to sleep has left nothing pending and would be answered only by the next press. Without the RTC alarm, a sleep that has a time to end at
 // would go on past it: the power state stops the core's own timer.
 int fuxiSleepPending(void) {
+    if (__atomic_load_n(&gUsbSleepVeto, __ATOMIC_ACQUIRE)) {
+        native_sleep_board_stats[9] = native_sleep_board_stats[9] + 1;
+        return 1;
+    }
     const uint32_t edges = __atomic_load_n(&fuxi_power_key_edges, __ATOMIC_ACQUIRE);
     if (!fuxi_sleep_pending_check(&gPendingState, edges, gRscBusy ? 1 : 0, gRtcRc, &gWakeSource)) return 0;
     native_sleep_board_stats[9] = native_sleep_board_stats[9] + 1;
@@ -279,7 +319,13 @@ int fuxiSleepShouldWake(uint32_t intid) {
         return 0;
     }
     if (intid == kWifiWakeIntid || intid == kDataWakeIntid) {   // in M3 the endpoint raises its line only to wake the host
-        gWakeSource = intid == kWifiWakeIntid ? FuxiWakeWifi : FuxiWakeModem;
+        if (intid == kWifiWakeIntid) {
+            gWakeSource = FuxiWakeWifi;
+            native_sleep_board_stats[10] = native_sleep_board_stats[10] + 1;
+        } else {
+            gWakeSource = FuxiWakeModem;
+            native_sleep_board_stats[8] = native_sleep_board_stats[8] + 1;
+        }
         native_sleep_board_stats[6] = static_cast<int32_t>(intid);
         return 1;
     }
@@ -311,6 +357,7 @@ int fuxiSleepShouldWake(uint32_t intid) {
 }
 
 void fuxiSleepRestore(void) {
+    if (__atomic_exchange_n(&gUsbSleepVeto, 0u, __ATOMIC_ACQ_REL)) return;
     // A fired alarm is left for buttonsIrq, which turns it off and counts it; one still pending in the RTC is of no more use.
     if (gWakeSource != FuxiWakeAlarm) fuxi_rtc_alarm_disarm();
     if (gIpccEntered) fuxi_ipcc_sleep_leave();
@@ -488,6 +535,15 @@ IOReturn fuxiSleepWake(void *, void *, natural_t message, IOService *, void *, v
     IOPMrootDomain *root = IOService::getPMRootDomain();
     switch (message) {
     case kIOMessageSystemWillSleep:
+        syncSleepAllowed();
+        if (!__atomic_load_n(&gTestBusy, __ATOMIC_ACQUIRE) && usbHostBlocksSleep()) {
+            __atomic_store_n(&gUsbSleepVeto, 1u, __ATOMIC_RELEASE);
+            sheng_sleep_stats[6] = sheng_sleep_stats[6] + 1;
+            IOLog("[fuxi-sleep] hold awake: usb host attached\n");
+            noteEvent(message);
+            break;
+        }
+        __atomic_store_n(&gUsbSleepVeto, 0u, __ATOMIC_RELEASE);
         fuxi_sleep_pending_begin_sleep(&gPendingState, __atomic_load_n(&fuxi_power_key_edges, __ATOMIC_ACQUIRE));
         quiesceDrivers();
         gFuxiSleepBoard.wake_spi_count = 2;
@@ -501,7 +557,9 @@ IOReturn fuxiSleepWake(void *, void *, natural_t message, IOService *, void *, v
         noteEvent(message);
         break;
     case kIOMessageSystemWillNotSleep:
+        __atomic_store_n(&gUsbSleepVeto, 0u, __ATOMIC_RELEASE);
         resumeDrivers();
+        syncSleepAllowed();
         if (&armcpu_sleep_wake_after) (void)armcpu_sleep_wake_after(gBaseAfter);
         noteEvent(message);
         break;
@@ -511,7 +569,9 @@ IOReturn fuxiSleepWake(void *, void *, natural_t message, IOService *, void *, v
             root->claimSystemWakeEvent(root, kWakeEventSource, wakeReasonName(gWakeSource));
         break;
     case kIOMessageSystemHasPoweredOn: {
+        __atomic_store_n(&gUsbSleepVeto, 0u, __ATOMIC_RELEASE);
         resumeDrivers();
+        syncSleepAllowed();
         if (&armcpu_sleep_wake_after) (void)armcpu_sleep_wake_after(gBaseAfter);
         gDebugWakeSeconds = 0;
         const uint64_t now = counterNow();
@@ -683,7 +743,7 @@ int testSleep(uint32_t stage) {
         if (gLastEvent == kIOMessageSystemWillNotSleep) rc = -34;
         else if (gLastEvent == kIOMessageSystemHasPoweredOn) rc = 0;
     }
-    __atomic_store_n(&arm64_platform_sleep_allowed, gAuto, __ATOMIC_RELEASE);
+    __atomic_store_n(&arm64_platform_sleep_allowed, (gAuto != 0u && !usbHostBlocksSleep()) ? 1u : 0u, __ATOMIC_RELEASE);
     (void)armcpu_sleep_psci_control(1, static_cast<uint32_t>(previous));
     gSharedState = false;
     gTestSleeps = armcpu_sleep_stats.entries - entries;
@@ -797,8 +857,17 @@ void fuxiSleepThread(void *, wait_result_t) {
         if (kernel_thread_start(fuxiWakeThread, nullptr, &wakeThread) == KERN_SUCCESS) thread_deallocate(wakeThread);
     }
     if (!notifier) __atomic_store_n(&arm64_platform_sleep_allowed, 0u, __ATOMIC_RELEASE);
-    IOLog("[fuxi-sleep] %s: wake INTIDs %u spmi (power, rtc alarm), %u touch; automatic sleep %s\n",
-          notifier ? "ready" : "no sleep/wake interest", kSpmiWakeIntid, kTouchWakeIntid, gAuto ? "on" : "off");
+    else syncSleepAllowed();
+    IOLog("[fuxi-sleep] %s: wake INTIDs %u spmi (power, rtc alarm), %u touch; automatic sleep %s usb-sleep-hold %s\n",
+          notifier ? "ready" : "no sleep/wake interest", kSpmiWakeIntid, kTouchWakeIntid, gAuto ? "on" : "off",
+          gUsbSleepHold ? "on" : "off");
+    if (notifier) {
+        // Frozen during S3 (zero power/wakeups); keeps arm64_platform_sleep_allowed in sync with USB host attach while awake.
+        for (;;) {
+            syncSleepAllowed();
+            IOSleep(500);
+        }
+    }
 }
 }  // namespace
 
@@ -807,8 +876,21 @@ extern "C" int fuxi_sleep_auto_control(int set, int value) {
     if (!set) return static_cast<int>(gAuto);
     if (value < 0 || value > 1) return -2;
     gAuto = static_cast<uint32_t>(value);
-    if (!__atomic_load_n(&gTestBusy, __ATOMIC_ACQUIRE)) __atomic_store_n(&arm64_platform_sleep_allowed, gAuto, __ATOMIC_RELEASE);
+    syncSleepAllowed();
     return 0;
+}
+
+extern "C" int fuxi_sleep_usb_hold_control(int set, int value) {
+    if (sheng_sleep_stats[0] != 2) return -1;
+    if (!set) return static_cast<int>(__atomic_load_n(&gUsbSleepHold, __ATOMIC_ACQUIRE));
+    if (value < 0 || value > 1) return -2;
+    __atomic_store_n(&gUsbSleepHold, static_cast<uint32_t>(value), __ATOMIC_RELEASE);
+    syncSleepAllowed();
+    return 0;
+}
+
+extern "C" void fuxi_sleep_sync_allowed(void) {
+    syncSleepAllowed();
 }
 
 extern "C" int fuxi_sleep_modem_wake_control(int set, int value) {
@@ -871,14 +953,14 @@ extern "C" int fuxi_sleep_text(char *text, unsigned capacity) {
     clock_get_calendar_microtime(&wall, &micro);
     snprintf(text, capacity,
              "time=%lu state=%d auto=%u allowed=%u passed=%u busy=%u stage=%u result=%d after=%u ack=%u panel=%u\n"
-             "wake=%s intid=%d prepares=%d restores=%d power=%d touch=%d alarm=%d modem=%d refused=%d early=%d promotes=%u willsleep=%d poweredon=%d\n"
+             "wake=%s intid=%d prepares=%d restores=%d power=%d touch=%d alarm=%d modem=%d wifi=%d refused=%d early=%d promotes=%u willsleep=%d poweredon=%d\n"
              "cpu phase=%u sleeps=%u test_sleeps=%u reason=%u intid=%u ms=%llu spurious=%u masked=%u ticks=%u unarmed=%u off_fail=%u\n"
              "psci state=0x%x attempts=%u powerdowns=%u inline=%u errors=%u rc=%d refused=%u source=%u osi=%d\n"
-             "rtc state=%d apid=%d armed=%d fired=%d rc=%d counter=%d alarm=%d ctrl=0x%x | display=%d dsleeps=%u aod=%u/%u/%u tpulse=%u ufs_held=%u | wdt rc=%d active=%d %s\n",
+             "rtc state=%d apid=%d armed=%d fired=%d rc=%d counter=%d alarm=%d ctrl=0x%x | display=%d dsleeps=%u aod=%u/%u/%u tpulse=%u ufs_held=%u usb=%u/%u/%u/%u | wdt rc=%d active=%d %s\n",
              static_cast<unsigned long>(wall), sheng_sleep_stats[0], gAuto, arm64_platform_sleep_allowed, gPassed, gTestBusy, gTestStage, gTestResult, gTestAfter,
              gAckPending ? 1u : 0u, panelOn() ? 1u : 0u, wakeReasonName(gWakeSource), native_sleep_board_stats[6], native_sleep_board_stats[1],
              native_sleep_board_stats[2], native_sleep_board_stats[3], native_sleep_board_stats[4], native_sleep_board_stats[7],
-             native_sleep_board_stats[8], native_sleep_board_stats[5], native_sleep_board_stats[9],
+             native_sleep_board_stats[8], native_sleep_board_stats[10], native_sleep_board_stats[5], native_sleep_board_stats[9],
              __atomic_load_n(&gDarkWakePromotes, __ATOMIC_RELAXED), sheng_sleep_stats[6], sheng_sleep_stats[7], st->phase, st->entries, gTestSleeps,
              st->last_reason, st->last_intid, static_cast<unsigned long long>(st->asleep_ticks / (counterHz() / 1000)), st->spurious,
              st->masked, st->ticks, st->unarmed, st->cpu_off_failures, deep[ArmcpuDeepState], deep[ArmcpuDeepAttempts],
@@ -889,7 +971,8 @@ extern "C" int fuxi_sleep_text(char *text, unsigned capacity) {
              fuxi_rtc_alarm_stats[5], fuxi_rtc_alarm_stats[6], static_cast<unsigned>(fuxi_rtc_alarm_stats[7]), gDisplayRc,
              __atomic_load_n(&gDisplaySleeps, __ATOMIC_RELAXED), aodModeActive() ? 1u : 0u, gAodSleepHold ? 1u : 0u,
              __atomic_load_n(&gAodSleeps, __ATOMIC_RELAXED), __atomic_load_n(&gTouchWakePulses, __ATOMIC_RELAXED),
-             gUfsHeld ? 1u : 0u, gWdtRc,
+             gUfsHeld ? 1u : 0u, __atomic_load_n(&gUsbSleepHold, __ATOMIC_ACQUIRE), usbHostAttachedNow() ? 1u : 0u,
+             usbPausedNow() ? 1u : 0u, __atomic_load_n(&gUsbSleepVetoes, __ATOMIC_RELAXED), gWdtRc,
              &boot_reset_wdt_active ? boot_reset_wdt_active() : -1, gWdtText);
     return 0;
 }
@@ -903,8 +986,9 @@ extern "C" void fuxi_sleep_probe(void) {
     if (PE_parse_boot_argn("platform-sleep-votes", &value, sizeof value)) gSleepVotes = value == 1 && &fuxi_icc_flush_sleep_sets;
     if (PE_parse_boot_argn("aod-sleep-hold", &value, sizeof value)) gAodSleepHoldEnabled = value != 0;
     if (PE_parse_boot_argn("aod-park-mm", &value, sizeof value)) gAodParkMmEnabled = value != 0;
+    if (PE_parse_boot_argn("usb-sleep-hold", &value, sizeof value)) gUsbSleepHold = value != 0 ? 1u : 0u;
     if (PE_parse_boot_argn("platform-sleep-auto", &value, sizeof value)) gAuto = value == 1 ? 1u : 0u;
-    __atomic_store_n(&arm64_platform_sleep_allowed, gAuto, __ATOMIC_RELEASE);
+    __atomic_store_n(&arm64_platform_sleep_allowed, (gAuto != 0u && !usbHostBlocksSleep()) ? 1u : 0u, __ATOMIC_RELEASE);
     value = 0;
     if (PE_parse_boot_argn("platform-sleep-wake-after", &value, sizeof value)) gBaseAfter = value;
     native_sleep_board_stats[0] = 1;
