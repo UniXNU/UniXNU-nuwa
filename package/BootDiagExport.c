@@ -235,53 +235,14 @@ SYSCTL_PROC(_kern, OID_AUTO, unixnu_icc_client, CTLTYPE_STRING | CTLFLAG_RW | CT
 static const char d_icc[] BDE_DC = "Bus bandwidth clients and the votes of the bus clock managers";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_icc, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_icc, "A", d_icc);
 
-/* The performance counters of one thread (XNU sched_prim.c sheng_pmu_switch). "<thread id> <event 1> ... <event 6>" starts a count, "0"
- * ends it; reading gives one line per kind of core that the thread ran on: time in ns, cycles, the six events. */
-extern volatile uint64_t sheng_pmu_thread __attribute__((weak_import)), sheng_pmu_sum[3][8];
-extern volatile uint32_t sheng_pmu_event[6];
+/* The performance counters of one thread (XNU sched_prim.c sheng_pmu_switch) require fuxi-walt-demand.patch, which nuwa does not apply. */
 static int unixnu_pmu SYSCTL_HANDLER_ARGS {
-#pragma unused(arg1, arg2)
-    char text[640] = "";
-    if (!&sheng_pmu_thread) return ENOTSUP;
-    size_t n = 0;
-    static const char *const kCore[] = {"silver", "gold", "prime"};
-    for (unsigned c = 0; c < 3; ++c) {
-        uint64_t ns = 0;
-        absolutetime_to_nanoseconds(sheng_pmu_sum[c][0], &ns);
-        if (ns && n < sizeof text) n += (size_t)scnprintf(text + n, sizeof text - n, "%s %llu %llu %llu %llu %llu %llu %llu %llu\n", kCore[c], ns, sheng_pmu_sum[c][1],
-            sheng_pmu_sum[c][2], sheng_pmu_sum[c][3], sheng_pmu_sum[c][4], sheng_pmu_sum[c][5], sheng_pmu_sum[c][6], sheng_pmu_sum[c][7]);
-    }
-    int error = sysctl_handle_string(oidp, text, sizeof text, req);
-    if (error || !req->newptr) return error;
-    error = unixnu_require_root(req);
-    if (error) return error;
-    uint64_t v[7] = {0};
-    const char *p = text;
-    for (unsigned i = 0; i < 7 && *p; ++i) {
-        char *end = NULL;
-        v[i] = strtouq(p, &end, 0);
-        if (end == p) break;
-        for (p = end; *p == ' '; ++p) {}
-    }
-    sheng_pmu_thread = 0;
-    IOSleep(20);
-    if (!v[0]) return 0;
-    for (unsigned c = 0; c < 3; ++c) for (unsigned i = 0; i < 8; ++i) sheng_pmu_sum[c][i] = 0;
-    for (unsigned i = 0; i < 6; ++i) sheng_pmu_event[i] = (uint32_t)v[i + 1];
-    sheng_pmu_thread = v[0];
-    return 0;
+#pragma unused(oidp, arg1, arg2, req)
+    return ENOTSUP;
 }
-extern uint32_t sheng_walt_frame_prime __attribute__((weak_import));
 static int unixnu_frame_prime SYSCTL_HANDLER_ARGS {
-#pragma unused(arg1, arg2)
-    if (!&sheng_walt_frame_prime) return ENOTSUP;
-    int value = (int)sheng_walt_frame_prime;
-    const int error = sysctl_handle_int(oidp, &value, 0, req);
-    if (error || !req->newptr) return error;
-    const int auth = unixnu_require_root(req);
-    if (auth) return auth;
-    sheng_walt_frame_prime = value != 0;
-    return 0;
+#pragma unused(oidp, arg1, arg2, req)
+    return ENOTSUP;
 }
 static const char d_frame_prime[] BDE_DC = "Threads that build an app's frames run on the prime core";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_frame_prime, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_frame_prime, "I", d_frame_prime);
@@ -695,16 +656,16 @@ static int unixnu_timed_present SYSCTL_HANDLER_ARGS {
 }
 static const char d_timed_present[] BDE_DC = "Swaps wait for the display time the compositor asked for: 0 off, 1 except targets just under a refresh late, 2 all (boot argument gop-timed-present)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_timed_present, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_timed_present, "I", d_timed_present);
-extern int sheng_cpufreq_floor_control(int set, int value) __attribute__((weak_import));
-extern int sheng_cpufreq_clocks_text(char *out, size_t capacity, int clear) __attribute__((weak_import));
+/* Nuwa keeps native CLPC instead of upstream fuxi-walt-demand CpuFreqProbe; floor/clocks/scroll_hint return ENOTSUP,
+ * while unixnu_mem_floor connects to fuxi_mem_floor_control() in nuwa's CpuFreqProbe.cpp. */
 static int unixnu_cpu_floor SYSCTL_HANDLER_ARGS {
-#pragma unused(arg1, arg2)
-    return &sheng_cpufreq_floor_control ? unixnu_sleep_int(oidp, req, sheng_cpufreq_floor_control) : ENOTSUP;
+#pragma unused(oidp, arg1, arg2, req)
+    return ENOTSUP;
 }
-extern int sheng_cpufreq_mem_floor_control(int set, int value) __attribute__((weak_import));
+extern int fuxi_mem_floor_control(int set, int value) __attribute__((weak_import));
 static int unixnu_mem_floor SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
-    return &sheng_cpufreq_mem_floor_control ? unixnu_sleep_int(oidp, req, sheng_cpufreq_mem_floor_control) : ENOTSUP;
+    return &fuxi_mem_floor_control ? unixnu_sleep_int(oidp, req, fuxi_mem_floor_control) : ENOTSUP;
 }
 static const char d_mem_floor[] BDE_DC = "Held at their highest for a measurement: 1 the L3, 2 LLCC and DDR, 3 all";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_mem_floor, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_mem_floor, "I", d_mem_floor);
@@ -727,21 +688,17 @@ static int unixnu_gpu_peek SYSCTL_HANDLER_ARGS {
 }
 static const char d_gpu_peek[] BDE_DC = "GPU memory of the oldest unfinished job: write the address, read the words (address 0: process, fence, ring words)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_gpu_peek, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_gpu_peek, "S", d_gpu_peek);
-extern int sheng_cpufreq_scroll_control(int set, int value) __attribute__((weak_import));
 static int unixnu_scroll_hint SYSCTL_HANDLER_ARGS {
-#pragma unused(arg1, arg2)
-    return &sheng_cpufreq_scroll_control ? unixnu_sleep_int(oidp, req, sheng_cpufreq_scroll_control) : ENOTSUP;
+#pragma unused(oidp, arg1, arg2, req)
+    return ENOTSUP;
 }
 static const char d_scroll_hint[] BDE_DC = "A touch starts the stock scroll hint: minimum clocks and a low bar for the prime core until frames stop";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_scroll_hint, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_scroll_hint, "I", d_scroll_hint);
 static const char d_cpu_floor[] BDE_DC = "Lowest CPU frequency in MHz held for a measurement (0 governor)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_floor, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_cpu_floor, "I", d_cpu_floor);
 static int unixnu_cpu_clocks SYSCTL_HANDLER_ARGS {
-#pragma unused(oidp, arg1, arg2)
-    if (!&sheng_cpufreq_clocks_text) return ENOTSUP;
-    char out[256];
-    const int n = sheng_cpufreq_clocks_text(out, sizeof out, req->oldptr != 0);
-    return SYSCTL_OUT(req, out, (size_t)n + 1);
+#pragma unused(oidp, arg1, arg2, req)
+    return ENOTSUP;
 }
 static const char d_cpu_clocks[] BDE_DC = "Per frequency domain since the last read: mean MHz, busy per mille, mean MHz while busy";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_clocks, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_cpu_clocks, "A", d_cpu_clocks);
