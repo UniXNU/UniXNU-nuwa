@@ -167,8 +167,10 @@ bool gIpccEntered;
 fuxi_sleep_pending_state gPendingState;        // power-key edges seen & pending DarkWake->FullWake promotion
 volatile uint32_t gWakeThreadSeq;
 uint32_t gWakeThreadSeen;
-volatile uint32_t gInSleepCycle;               // 1 from WillSleep until WillNotSleep/HasPoweredOn completes resumeDrivers
+volatile uint32_t gInQuiesce;                  // 1 only while quiesceDrivers() executes
+volatile uint32_t gDriversQuiesced;            // 1 after quiesceDrivers() until resumeDrivers() runs
 volatile uint32_t gDarkWakePromotes;
+IOLock *gDriversLock;
 volatile uint32_t *gRsc;                       // the RSC of the application processor, mapped by a test in a shared state
 QcomRscLayout gRscLayout;
 constexpr uint32_t kTcsOffset = 0xd00;
@@ -359,7 +361,23 @@ void maybePulseTouchWake(uint32_t wakeReason) {
 // flash, the haptics and audio, the radios (Wi-Fi before Bluetooth, which shares its supplies), and the GPU, CPU and memory votes last. Idle sleep
 // finds the panel dark already (or in AOD Doze, where command-mode GRAM retains the clock while MDP/PLL0/ICC park); a sleep on demand waits for
 // the fade (185 ms) and DCS 0x28 (20 ms) before the memory votes drop.
+struct DriversGuard {
+    IOLock *lock = __atomic_load_n(&gDriversLock, __ATOMIC_ACQUIRE);
+    DriversGuard() {
+        if (!lock) {
+            IOLock *mine = IOLockAlloc();
+            if (!mine) return;
+            if (__atomic_compare_exchange_n(&gDriversLock, &lock, mine, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) lock = mine;
+            else IOLockFree(mine);
+        }
+        IOLockLock(lock);
+    }
+    ~DriversGuard() {if (lock) IOLockUnlock(lock);}
+};
+
 void quiesceDrivers() {
+    DriversGuard guard;
+    __atomic_store_n(&gInQuiesce, 1u, __ATOMIC_RELEASE);
     gWakePulsesBeforeSleep = &fuxi_buttons_wake_pulses ? __atomic_load_n(&fuxi_buttons_wake_pulses, __ATOMIC_ACQUIRE) : 0u;
     const bool lit = panelOn();
     const bool aodHold = lit && gAodSleepHoldEnabled && aodModeActive() && &qcom_dsi_backlight_aod_doze;
@@ -385,6 +403,8 @@ void quiesceDrivers() {
         __atomic_fetch_add(&gDisplaySleeps, 1u, __ATOMIC_RELAXED);
     }
     if (&sheng_cpufreq_sleep_quiesce) sheng_cpufreq_sleep_quiesce();
+    __atomic_store_n(&gDriversQuiesced, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gInQuiesce, 0u, __ATOMIC_RELEASE);
 }
 
 // The other way round. The governors run again first (at will-power-on, before the power tree raises the framebuffer).
@@ -399,6 +419,11 @@ void resumeGovernors() {
 }
 
 void resumeDrivers() {
+    DriversGuard guard;
+    if (!__atomic_exchange_n(&gDriversQuiesced, 0u, __ATOMIC_ACQ_REL)) {
+        resumeGovernors();
+        return;
+    }
     resumeGovernors();
     if (&fuxi_ipcc_sleep_resume) fuxi_ipcc_sleep_resume();
     if (&sheng_bt_sleep_resume) sheng_bt_sleep_resume();
@@ -428,7 +453,6 @@ IOReturn fuxiSleepWake(void *, void *, natural_t message, IOService *, void *, v
     IOPMrootDomain *root = IOService::getPMRootDomain();
     switch (message) {
     case kIOMessageSystemWillSleep:
-        __atomic_store_n(&gInSleepCycle, 1u, __ATOMIC_RELEASE);
         fuxi_sleep_pending_begin_sleep(&gPendingState, __atomic_load_n(&fuxi_power_key_edges, __ATOMIC_ACQUIRE));
         quiesceDrivers();
         gFuxiSleepBoard.wake_spi_count = 2;
@@ -443,11 +467,6 @@ IOReturn fuxiSleepWake(void *, void *, natural_t message, IOService *, void *, v
         break;
     case kIOMessageSystemWillNotSleep:
         resumeDrivers();
-        __atomic_store_n(&gInSleepCycle, 0u, __ATOMIC_RELEASE);
-        if (fuxi_sleep_pending_peek_user_wake(&gPendingState) != FUXI_SLEEP_WAKE_NONE) {
-            __atomic_fetch_add(&gWakeThreadSeq, 1u, __ATOMIC_ACQ_REL);
-            thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gWakeThreadSeq)));
-        }
         if (&armcpu_sleep_wake_after) (void)armcpu_sleep_wake_after(gBaseAfter);
         noteEvent(message);
         break;
@@ -458,7 +477,6 @@ IOReturn fuxiSleepWake(void *, void *, natural_t message, IOService *, void *, v
         break;
     case kIOMessageSystemHasPoweredOn: {
         resumeDrivers();
-        __atomic_store_n(&gInSleepCycle, 0u, __ATOMIC_RELEASE);
         if (&armcpu_sleep_wake_after) (void)armcpu_sleep_wake_after(gBaseAfter);
         gDebugWakeSeconds = 0;
         const uint64_t now = counterNow();
@@ -685,24 +703,19 @@ void fuxiWakeThread(void *, wait_result_t) {
             thread_block(THREAD_CONTINUE_NULL);
         }
         gWakeThreadSeen = __atomic_load_n(&gWakeThreadSeq, __ATOMIC_ACQUIRE);
-        /* Wait until WillNotSleep/HasPoweredOn restores MDP/PLL0/ICC/MM rails and runs resumeDrivers()
-         * so we never transmit MIPI DCS commands or resume vblank while the display clock is parked. */
-        for (unsigned waited = 0; waited < 500u &&
-             (__atomic_load_n(&gInSleepCycle, __ATOMIC_ACQUIRE) != 0u ||
-              __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u); ++waited) {
-            IOSleep(10);
-        }
-        if (__atomic_load_n(&gInSleepCycle, __ATOMIC_ACQUIRE) != 0u ||
-            __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u) {
-            continue;
+        /* Only wait out an active quiesceDrivers() call; never wait for HasPoweredOn,
+         * which tellChangeUp(AOT_STATE) skips if kern.aotmodebits is re-enabled at runtime. */
+        for (unsigned waited = 0; waited < 200u && __atomic_load_n(&gInQuiesce, __ATOMIC_ACQUIRE) != 0u; ++waited) {
+            IOSleep(5);
         }
         const uint32_t pending = fuxi_sleep_pending_take_user_wake(&gPendingState);
         if (pending != FuxiWakePower && pending != FuxiWakeTouch) continue;
+        resumeDrivers();
         if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
-            if (&qcom_dsi_backlight_aod_doze) (void)qcom_dsi_backlight_aod_doze(false);
             const char *reason = wakeReasonName(static_cast<int>(pending));
             root->claimSystemWakeEvent(root, kWakeEventSource, reason);
             root->requestUserActive(root, reason);
+            if (&qcom_dsi_backlight_aod_doze) (void)qcom_dsi_backlight_aod_doze(false);
             maybePulseTouchWake(pending);
             __atomic_fetch_add(&gDarkWakePromotes, 1u, __ATOMIC_RELAXED);
             IOLog("[fuxi-sleep] promoted wake to user active: %s\n", reason);

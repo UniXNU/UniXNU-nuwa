@@ -395,7 +395,10 @@ model = "V57AP"
 "supports-gray-dimming" = ""
 
 [adt.product.iopm.u32]
-"aot-mode" = 13
+# Keep IOPMrootDomain AOT_STATE off while platform-sleep=1 uses registerSleepWakeInterest:
+# tellChangeUp(AOT_STATE) skips WillPowerOn/HasPoweredOn, trapping wakes in SLEEP_STATE<->AOT_STATE.
+# Full visual/HW AOD (cb_enable_aod=1, promotion=2, aod-hw-doze=2, aod-sleep-hold=1, aod-park-mm=1) stays ON.
+"aot-mode" = 0
 "aot-linger-time-ms" = 0
 
 [adt.core-brightness.u32]
