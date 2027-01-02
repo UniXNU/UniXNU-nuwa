@@ -344,9 +344,27 @@ int restoreDisplayClock() {
     unmapWindow(cc);
     return error;
 }
+
+IOLock *gMmSleepLock;       // serializes fuxi_mm_display_sleep(1/0) across suspend/resume callers
+
+struct MmSleepGuard {
+    IOLock *lock = __atomic_load_n(&gMmSleepLock, __ATOMIC_ACQUIRE);
+    MmSleepGuard() {
+        if (!lock) {
+            IOLock *mine = IOLockAlloc();
+            if (!mine) return;
+            if (__atomic_compare_exchange_n(&gMmSleepLock, &lock, mine, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) lock = mine;
+            else IOLockFree(mine);
+        }
+        IOLockLock(lock);
+    }
+    ~MmSleepGuard() {if (lock) IOLockUnlock(lock);}
+};
 }
 
 extern "C" int fuxi_mm_display_sleep(int asleep) {
+    MmSleepGuard sleepGuard;
+    if (!sleepGuard.lock) return -ENOMEM;
     int error = 0;
     if (asleep) {
         {

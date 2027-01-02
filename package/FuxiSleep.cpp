@@ -166,6 +166,7 @@ bool gIpccEntered;
 fuxi_sleep_pending_state gPendingState;        // power-key edges seen & pending DarkWake->FullWake promotion
 volatile uint32_t gWakeThreadSeq;
 uint32_t gWakeThreadSeen;
+volatile uint32_t gInSleepCycle;               // 1 from WillSleep until WillNotSleep/HasPoweredOn completes resumeDrivers
 volatile uint32_t gDarkWakePromotes;
 volatile uint32_t *gRsc;                       // the RSC of the application processor, mapped by a test in a shared state
 QcomRscLayout gRscLayout;
@@ -387,12 +388,13 @@ void quiesceDrivers() {
 
 // The other way round. The governors run again first (at will-power-on, before the power tree raises the framebuffer).
 void resumeGovernors() {
-    __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
-    if (!&fuxi_mm_display_sleep) return;
-    if (const int error = fuxi_mm_display_sleep(0)) {
-        gDisplayRc = error;
-        IOLog("[fuxi-sleep] the display clock did not come back: %d\n", error);
+    if (&fuxi_mm_display_sleep) {
+        if (const int error = fuxi_mm_display_sleep(0)) {
+            gDisplayRc = error;
+            IOLog("[fuxi-sleep] the display clock did not come back: %d\n", error);
+        }
     }
+    __atomic_store_n(&sheng_system_sleeping, 0u, __ATOMIC_RELEASE);
 }
 
 void resumeDrivers() {
@@ -425,6 +427,7 @@ IOReturn fuxiSleepWake(void *, void *, natural_t message, IOService *, void *, v
     IOPMrootDomain *root = IOService::getPMRootDomain();
     switch (message) {
     case kIOMessageSystemWillSleep:
+        __atomic_store_n(&gInSleepCycle, 1u, __ATOMIC_RELEASE);
         fuxi_sleep_pending_begin_sleep(&gPendingState, __atomic_load_n(&fuxi_power_key_edges, __ATOMIC_ACQUIRE));
         quiesceDrivers();
         gFuxiSleepBoard.wake_spi_count = 2;
@@ -439,6 +442,11 @@ IOReturn fuxiSleepWake(void *, void *, natural_t message, IOService *, void *, v
         break;
     case kIOMessageSystemWillNotSleep:
         resumeDrivers();
+        __atomic_store_n(&gInSleepCycle, 0u, __ATOMIC_RELEASE);
+        if (fuxi_sleep_pending_peek_user_wake(&gPendingState) != FUXI_SLEEP_WAKE_NONE) {
+            __atomic_fetch_add(&gWakeThreadSeq, 1u, __ATOMIC_ACQ_REL);
+            thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gWakeThreadSeq)));
+        }
         if (&armcpu_sleep_wake_after) (void)armcpu_sleep_wake_after(gBaseAfter);
         noteEvent(message);
         break;
@@ -449,6 +457,7 @@ IOReturn fuxiSleepWake(void *, void *, natural_t message, IOService *, void *, v
         break;
     case kIOMessageSystemHasPoweredOn: {
         resumeDrivers();
+        __atomic_store_n(&gInSleepCycle, 0u, __ATOMIC_RELEASE);
         if (&armcpu_sleep_wake_after) (void)armcpu_sleep_wake_after(gBaseAfter);
         gDebugWakeSeconds = 0;
         const uint64_t now = counterNow();
@@ -675,6 +684,17 @@ void fuxiWakeThread(void *, wait_result_t) {
             thread_block(THREAD_CONTINUE_NULL);
         }
         gWakeThreadSeen = __atomic_load_n(&gWakeThreadSeq, __ATOMIC_ACQUIRE);
+        /* Wait until WillNotSleep/HasPoweredOn restores MDP/PLL0/ICC/MM rails and runs resumeDrivers()
+         * so we never transmit MIPI DCS commands or resume vblank while the display clock is parked. */
+        for (unsigned waited = 0; waited < 500u &&
+             (__atomic_load_n(&gInSleepCycle, __ATOMIC_ACQUIRE) != 0u ||
+              __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u); ++waited) {
+            IOSleep(10);
+        }
+        if (__atomic_load_n(&gInSleepCycle, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0u) {
+            continue;
+        }
         const uint32_t pending = fuxi_sleep_pending_take_user_wake(&gPendingState);
         if (pending != FuxiWakePower && pending != FuxiWakeTouch) continue;
         if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
