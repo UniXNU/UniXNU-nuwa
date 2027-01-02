@@ -212,10 +212,11 @@ bool readDisplayClock(DisplayClock &c) {
 }
 // The level the display needs from mmcx.lvl: rate_max of disp_cc_mdss_mdp_clk_src and disp_cc_pll0 (dispcc-kalama.c, vdd-level.h), at
 // least regulator-min-microvolt of VDD_MMCX_LEVEL (kalama-regulators.dtsi).
-uint32_t displayLevel() {
+uint32_t displayLevel(bool pllStandby) {
     DisplayClock c = {};
     if (!readDisplayClock(c)) return kLevelNominal;
     const uint32_t core = c.khz <= 200000 ? kLevelLowSvs : c.khz <= 325000 ? kLevelSvs : c.khz <= 375000 ? kLevelSvsL1 : kLevelNominal;
+    if (pllStandby && c.khz <= 200000) return core;
     const uint32_t pll = c.vcoKhz <= 615000 ? kLevelLowSvs : c.vcoKhz <= 1100000 ? kLevelSvs : c.vcoKhz <= 1600000 ? kLevelSvsL1 : kLevelNominal;
     return core > pll ? core : pll;
 }
@@ -223,8 +224,9 @@ uint32_t displayLevel() {
 // that the camera's top power domain needs while it is on (parent-supply VDD_MM_MXC_VOTER_LEVEL, kalama.dtsi and
 // kalama-regulators.dtsi: below it the domain loses its state). mmcx.lvl first, as a rail goes down before the one that feeds it.
 // On: both back up.
+bool gDisplayPll;                                    // PLL0 is in standby
 bool voteIdleLocked(bool idle) {
-    const uint32_t level = idle ? displayLevel() : kLevelNominal;
+    const uint32_t level = idle ? displayLevel(gDisplayPll) : kLevelNominal;
     uint32_t mmcx = 0, mxc = 0;
     if (qcom_rpmh_level_index(&gMm.mmcx, level, &mmcx) || qcom_rpmh_level_index(&gMm.mxc, !idle ? kLevelNominal : gMm.cameraTop ? kLevelMinSvs : kLevelRetention, &mxc)) return false;
     const bool ok = idle ? sendActiveOneLocked(gMm.mmcxAddr, mmcx) && sendActiveOneLocked(gMm.mxcAddr, mxc)
@@ -283,7 +285,6 @@ constexpr uint32_t kCfgFields = 0x371f;              // mode, source, divider; t
 constexpr uint32_t kCfgCxo = 1;                      // F(19200000, P_BI_TCXO, 1, 0, 0)
 constexpr uint32_t kPllOutCtrl = 1u << 0, kPllResetN = 1u << 2, kPllLock = 1u << 31, kPllOutputs = 7, kPllFsmVote = 1u << 25;
 uint32_t gDisplayCfg;                                // the core clock's source and divider while parked, 0 otherwise
-bool gDisplayPll;                                    // PLL0 is in standby
 
 bool configureCoreClock(const MmWindow &cc, uint32_t cfg) {
     auto poll = [&](uint32_t bit) {

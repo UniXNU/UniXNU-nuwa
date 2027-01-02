@@ -82,7 +82,7 @@ def check_configs():
         raise CheckFailure(f'board.toml kernel_args too long: {len(cmdline)} bytes (limit < 1000)')
     for required in ('vsync=120', 'dpu-scanout=2', 'dpu-ubwc=2', 'dpu-vblank=1',
                      'audio=12', 'haptics=1', 'cam=1', 'camera-caps=1', 'h16-plat=0x61',
-                     'promotion=1', 'cb_enable_aod=1',
+                     'promotion=2', 'cb_enable_aod=1',
                      'cb_aod_force_live_updates=1', 'sensors=1', 'modem=1', 'aks=1', 'aks-data-identity=2'):
         if required not in kernel_args:
             raise CheckFailure(f'board.toml kernel_args missing required switch: {required}')

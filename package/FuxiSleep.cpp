@@ -69,7 +69,12 @@ extern volatile uint32_t arm64_platform_sleep_allowed;   // XNU, patches/xnu/fux
 
 int fuxi_touch_sleep_should_wake(void) __attribute__((weak_import));
 extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));   // LegacyDisplayProbe.cpp
+extern volatile uint32_t native_touch_aod_mode[2] __attribute__((weak_import));  // NativeHidInput.cpp
+extern volatile uint32_t fuxi_buttons_wake_pulses __attribute__((weak_import));  // FuxiHidButtons.cpp
 void qcom_dsi_backlight_display_power(bool on) __attribute__((weak_import));
+int qcom_dsi_backlight_aod_doze(bool enter) __attribute__((weak_import));
+void fuxi_hid_send_wake_pulse(void) __attribute__((weak_import));
+void fuxi_touch_note_wake_pulse(void) __attribute__((weak_import));
 void qcom_pmic_flash_sleep_quiesce(void) __attribute__((weak_import));
 void qcom_camera_idle(void) __attribute__((weak_import));
 void sheng_wifi_awdl_sleep_quiesce(void) __attribute__((weak_import));
@@ -169,6 +174,11 @@ bool gSharedState, gRscBusy;
 int gDisplayRc;                                // the last fuxi_mm_display_sleep
 bool gUfsHeld;                                 // the last sleep began with the storage's bandwidth still voted
 bool gSleepVotes;                              // platform-sleep-votes=1: the bandwidth clients' sleep and wake sets go into the TCSs
+bool gAodSleepHoldEnabled = true;              // aod-sleep-hold=1 (default): keep OLED lit in HW Doze during AOD S3
+bool gAodParkMmEnabled = true;                 // aod-park-mm=1 (default): park MDP/PLL0/ICC/MM rails during AOD S3
+bool gAodSleepHold;                            // current/last S3 entered while holding AOD Doze
+uint32_t gDisplaySleeps, gAodSleeps;
+uint32_t gWakePulsesBeforeSleep, gTouchWakePulses;
 
 // While iOS may not sleep by itself, every sleep is a test's and ends within its seconds, with the watchdog left armed; that covers a
 // sleep that begins after its test gave up waiting for it.
@@ -329,14 +339,36 @@ const char *wakeReasonName(int source) {
 }
 
 bool panelOn() {return &native_legacy_panel_off && __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) == 0u;}
+bool aodModeActive() {return &native_touch_aod_mode && __atomic_load_n(&native_touch_aod_mode[1], __ATOMIC_ACQUIRE) != 0u;}
+
+void maybePulseTouchWake(uint32_t wakeReason) {
+    if (wakeReason != FuxiWakeTouch) return;
+    if (panelOn() && !aodModeActive()) return;
+    const uint32_t pulses = &fuxi_buttons_wake_pulses ? __atomic_load_n(&fuxi_buttons_wake_pulses, __ATOMIC_ACQUIRE) : 0u;
+    if (pulses != gWakePulsesBeforeSleep) return;
+    if (&fuxi_touch_note_wake_pulse) fuxi_touch_note_wake_pulse();
+    if (&fuxi_hid_send_wake_pulse) {
+        fuxi_hid_send_wake_pulse();
+        __atomic_fetch_add(&gTouchWakePulses, 1u, __ATOMIC_RELAXED);
+    }
+}
 
 // Users of a resource before what they use, as the device order and links of Linux's dpm_suspend do: the panel, the camera and its
 // flash, the haptics and audio, the radios (Wi-Fi before Bluetooth, which shares its supplies), and the GPU, CPU and memory votes last. Idle sleep
-// finds the panel dark already; a sleep on demand waits for the fade (185 ms) and DCS 0x28 (20 ms) before the memory votes drop.
+// finds the panel dark already (or in AOD Doze, where command-mode GRAM retains the clock while MDP/PLL0/ICC park); a sleep on demand waits for
+// the fade (185 ms) and DCS 0x28 (20 ms) before the memory votes drop.
 void quiesceDrivers() {
+    gWakePulsesBeforeSleep = &fuxi_buttons_wake_pulses ? __atomic_load_n(&fuxi_buttons_wake_pulses, __ATOMIC_ACQUIRE) : 0u;
     const bool lit = panelOn();
-    if (&qcom_dsi_backlight_display_power) qcom_dsi_backlight_display_power(false);
-    if (lit) IOSleep(300);
+    const bool aodHold = lit && gAodSleepHoldEnabled && aodModeActive() && &qcom_dsi_backlight_aod_doze;
+    gAodSleepHold = aodHold;
+    if (aodHold) {
+        __atomic_fetch_add(&gAodSleeps, 1u, __ATOMIC_RELAXED);
+        (void)qcom_dsi_backlight_aod_doze(true);
+    } else {
+        if (&qcom_dsi_backlight_display_power) qcom_dsi_backlight_display_power(false);
+        if (lit) IOSleep(300);
+    }
     if (&qcom_camera_idle) qcom_camera_idle();
     if (&qcom_pmic_flash_sleep_quiesce) qcom_pmic_flash_sleep_quiesce();
     if (&fuxi_haptics_sleep_quiesce) fuxi_haptics_sleep_quiesce();
@@ -346,7 +378,10 @@ void quiesceDrivers() {
     if (&sheng_bt_sleep_quiesce) sheng_bt_sleep_quiesce();
     __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
     if (&sheng_gpu_sleep_quiesce) sheng_gpu_sleep_quiesce();
-    if (&fuxi_mm_display_sleep && !panelOn()) gDisplayRc = fuxi_mm_display_sleep(1);
+    if (&fuxi_mm_display_sleep && (!panelOn() || (aodHold && gAodParkMmEnabled))) {
+        gDisplayRc = fuxi_mm_display_sleep(1);
+        __atomic_fetch_add(&gDisplaySleeps, 1u, __ATOMIC_RELAXED);
+    }
     if (&sheng_cpufreq_sleep_quiesce) sheng_cpufreq_sleep_quiesce();
 }
 
@@ -369,6 +404,13 @@ void resumeDrivers() {
     if (&sheng_wifi_wake) sheng_wifi_wake();   // frames and link events of the sleep wait in the rings
     if (&sheng_audio_sleep_resume) sheng_audio_sleep_resume();
     if (&fuxi_haptics_sleep_resume) fuxi_haptics_sleep_resume();
+    if (gAodSleepHold) {
+        gAodSleepHold = false;
+        if (!aodModeActive() || gWakeSource == FuxiWakePower || gWakeSource == FuxiWakeTouch) {
+            if (&qcom_dsi_backlight_aod_doze) (void)qcom_dsi_backlight_aod_doze(false);
+        }
+        return;
+    }
     // The panel follows the framebuffer's power state (LegacyDisplayProbe.cpp native_legacy_pm_observed): a wake by an alarm, or by
     // a key SpringBoard has not answered yet, leaves it dark, and the framebuffer turns it on when iOS does.
     if (panelOn() && &qcom_dsi_backlight_display_power) qcom_dsi_backlight_display_power(true);
@@ -416,8 +458,10 @@ IOReturn fuxiSleepWake(void *, void *, natural_t message, IOService *, void *, v
         }
         sheng_sleep_stats[7] = sheng_sleep_stats[7] + 1;
         const uint32_t userWake = fuxi_sleep_pending_take_user_wake(&gPendingState);
-        if (root && (userWake == FuxiWakePower || userWake == FuxiWakeTouch))
+        if (root && (userWake == FuxiWakePower || userWake == FuxiWakeTouch)) {
             root->requestUserActive(root, wakeReasonName(static_cast<int>(userWake)));
+            maybePulseTouchWake(userWake);
+        }
         const volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;
         IOLog("[fuxi-sleep] woke by %s (reason %u intid %u) after %llu ms; sleeps %u spurious %u masked %u ticks %u unarmed %u "
               "cpu_off failures %u rtc rc %d\n", wakeReasonName(gWakeSource), st.last_reason, st.last_intid,
@@ -634,9 +678,11 @@ void fuxiWakeThread(void *, wait_result_t) {
         const uint32_t pending = fuxi_sleep_pending_take_user_wake(&gPendingState);
         if (pending != FuxiWakePower && pending != FuxiWakeTouch) continue;
         if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
+            if (&qcom_dsi_backlight_aod_doze) (void)qcom_dsi_backlight_aod_doze(false);
             const char *reason = wakeReasonName(static_cast<int>(pending));
             root->claimSystemWakeEvent(root, kWakeEventSource, reason);
             root->requestUserActive(root, reason);
+            maybePulseTouchWake(pending);
             __atomic_fetch_add(&gDarkWakePromotes, 1u, __ATOMIC_RELAXED);
             IOLog("[fuxi-sleep] promoted wake to user active: %s\n", reason);
         }
@@ -748,7 +794,7 @@ extern "C" int fuxi_sleep_text(char *text, unsigned capacity) {
              "wake=%s intid=%d prepares=%d restores=%d power=%d touch=%d alarm=%d modem=%d refused=%d early=%d promotes=%u willsleep=%d poweredon=%d\n"
              "cpu phase=%u sleeps=%u test_sleeps=%u reason=%u intid=%u ms=%llu spurious=%u masked=%u ticks=%u unarmed=%u off_fail=%u\n"
              "psci state=0x%x attempts=%u powerdowns=%u inline=%u errors=%u rc=%d refused=%u source=%u osi=%d\n"
-             "rtc state=%d apid=%d armed=%d fired=%d rc=%d counter=%d alarm=%d ctrl=0x%x | display=%d ufs_held=%u | wdt rc=%d active=%d %s\n",
+             "rtc state=%d apid=%d armed=%d fired=%d rc=%d counter=%d alarm=%d ctrl=0x%x | display=%d dsleeps=%u aod=%u/%u/%u tpulse=%u ufs_held=%u | wdt rc=%d active=%d %s\n",
              static_cast<unsigned long>(wall), sheng_sleep_stats[0], gAuto, arm64_platform_sleep_allowed, gPassed, gTestBusy, gTestStage, gTestResult, gTestAfter,
              gAckPending ? 1u : 0u, panelOn() ? 1u : 0u, wakeReasonName(gWakeSource), native_sleep_board_stats[6], native_sleep_board_stats[1],
              native_sleep_board_stats[2], native_sleep_board_stats[3], native_sleep_board_stats[4], native_sleep_board_stats[7],
@@ -760,7 +806,10 @@ extern "C" int fuxi_sleep_text(char *text, unsigned capacity) {
              deep[ArmcpuDeepTickRefused], deep[ArmcpuDeepLastSource],
              &armcpu_sleep_osi_rc ? armcpu_sleep_osi_rc : -99, fuxi_rtc_alarm_stats[0],
              fuxi_rtc_alarm_stats[4], fuxi_rtc_alarm_stats[1], fuxi_rtc_alarm_stats[2], fuxi_rtc_alarm_stats[3],
-             fuxi_rtc_alarm_stats[5], fuxi_rtc_alarm_stats[6], static_cast<unsigned>(fuxi_rtc_alarm_stats[7]), gDisplayRc, gUfsHeld ? 1u : 0u, gWdtRc,
+             fuxi_rtc_alarm_stats[5], fuxi_rtc_alarm_stats[6], static_cast<unsigned>(fuxi_rtc_alarm_stats[7]), gDisplayRc,
+             __atomic_load_n(&gDisplaySleeps, __ATOMIC_RELAXED), aodModeActive() ? 1u : 0u, gAodSleepHold ? 1u : 0u,
+             __atomic_load_n(&gAodSleeps, __ATOMIC_RELAXED), __atomic_load_n(&gTouchWakePulses, __ATOMIC_RELAXED),
+             gUfsHeld ? 1u : 0u, gWdtRc,
              &boot_reset_wdt_active ? boot_reset_wdt_active() : -1, gWdtText);
     return 0;
 }
@@ -772,6 +821,8 @@ extern "C" void fuxi_sleep_probe(void) {
         return;
     uint32_t value = 0;
     if (PE_parse_boot_argn("platform-sleep-votes", &value, sizeof value)) gSleepVotes = value == 1 && &fuxi_icc_flush_sleep_sets;
+    if (PE_parse_boot_argn("aod-sleep-hold", &value, sizeof value)) gAodSleepHoldEnabled = value != 0;
+    if (PE_parse_boot_argn("aod-park-mm", &value, sizeof value)) gAodParkMmEnabled = value != 0;
     if (PE_parse_boot_argn("platform-sleep-auto", &value, sizeof value)) gAuto = value == 1 ? 1u : 0u;
     __atomic_store_n(&arm64_platform_sleep_allowed, gAuto, __ATOMIC_RELEASE);
     value = 0;
