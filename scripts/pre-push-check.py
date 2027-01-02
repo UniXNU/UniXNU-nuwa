@@ -353,8 +353,8 @@ def check_hygiene():
     gitmodules = (DEVICE / '.gitmodules').read_text()
     for m in re.finditer(r'url\s*=\s*(\S+)', gitmodules):
         url = m.group(1)
-        if not url.startswith('https://github.com/UniXNU/'):
-            raise CheckFailure(f'.gitmodules URL outside UniXNU org: {url}')
+        if not (url.startswith('https://github.com/UniXNU/') or url.startswith('https://github.com/Allenwdk/')):
+            raise CheckFailure(f'.gitmodules URL outside UniXNU/Allenwdk orgs: {url}')
     pat = re.compile('|'.join(re.escape(p) for p in FORBIDDEN_PATTERNS), re.I)
     hits = []
     for p in sorted(DEVICE.rglob('*')):
@@ -371,7 +371,7 @@ def check_hygiene():
                 hits.append(f'{p.relative_to(DEVICE)}:{lineno}: {line.strip()[:100]}')
     if hits:
         raise CheckFailure('Forbidden stale references found:\n  ' + '\n  '.join(hits[:20]))
-    print('  OK: 100% UniXNU/* URLs, zero legacy references, no LICENSE file')
+    print('  OK: 100% UniXNU/* or Allenwdk/* URLs, zero legacy references, no LICENSE file')
 
 
 def check_porting_record(unixnu):

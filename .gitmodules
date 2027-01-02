@@ -3,61 +3,61 @@
 	url = https://github.com/UniXNU/ShengUfs.git
 [submodule "drivers/Ath12kWifi"]
 	path = drivers/Ath12kWifi
-	url = https://github.com/UniXNU/Ath12kWifi.git
+	url = https://github.com/Allenwdk/Ath12kWifi-nuwa.git
 [submodule "drivers/QcaBluetooth"]
 	path = drivers/QcaBluetooth
 	url = https://github.com/UniXNU/QcaBluetooth.git
 [submodule "drivers/QcomDwc3"]
 	path = drivers/QcomDwc3
-	url = https://github.com/UniXNU/QcomDwc3.git
+	url = https://github.com/Allenwdk/QcomDwc3.git
 [submodule "drivers/QcomIris"]
 	path = drivers/QcomIris
-	url = https://github.com/UniXNU/QcomIris.git
+	url = https://github.com/Allenwdk/QcomIris.git
 [submodule "drivers/ShengHidInput"]
 	path = drivers/ShengHidInput
-	url = https://github.com/UniXNU/ShengHidInput.git
+	url = https://github.com/Allenwdk/ShengHidInput.git
 [submodule "drivers/NativeIOA2Audio"]
 	path = drivers/NativeIOA2Audio
 	url = https://github.com/UniXNU/NativeIOA2Audio.git
 [submodule "drivers/QcomCs35l41Audio"]
 	path = drivers/QcomCs35l41Audio
-	url = https://github.com/UniXNU/QcomCs35l41Audio.git
+	url = https://github.com/Allenwdk/QcomCs35l41Audio.git
 [submodule "drivers/QcomDsiDcsDisplay"]
 	path = drivers/QcomDsiDcsDisplay
-	url = https://github.com/UniXNU/QcomDsiDcsDisplay.git
+	url = https://github.com/Allenwdk/QcomDsiDcsDisplay.git
 [submodule "drivers/FuxiCamera"]
 	path = drivers/FuxiCamera
-	url = https://github.com/UniXNU/FuxiCamera.git
+	url = https://github.com/Allenwdk/FuxiCamera.git
 [submodule "drivers/FuxiFtsTouch"]
 	path = drivers/FuxiFtsTouch
 	url = https://github.com/Allenwdk/FuxiFtsTouch.git
 [submodule "drivers/QcomPmicHaptics"]
 	path = drivers/QcomPmicHaptics
-	url = https://github.com/UniXNU/QcomPmicHaptics.git
+	url = https://github.com/Allenwdk/QcomPmicHaptics.git
 [submodule "drivers/QcomPmicFlash"]
 	path = drivers/QcomPmicFlash
 	url = https://github.com/UniXNU/QcomPmicFlash.git
 [submodule "drivers/QcomQshSensors"]
 	path = drivers/QcomQshSensors
-	url = https://github.com/UniXNU/QcomQshSensors.git
+	url = https://github.com/Allenwdk/QcomQshSensors.git
 [submodule "drivers/QcomSdx70Baseband"]
 	path = drivers/QcomSdx70Baseband
-	url = https://github.com/UniXNU/QcomSdx70Baseband.git
+	url = https://github.com/Allenwdk/QcomSdx70Baseband.git
 [submodule "drivers/AppleAuthStore"]
 	path = drivers/AppleAuthStore
-	url = https://github.com/UniXNU/AppleAuthStore.git
+	url = https://github.com/Allenwdk/AppleAuthStore.git
 [submodule "drivers/AppleKeyStoreState"]
 	path = drivers/AppleKeyStoreState
 	url = https://github.com/UniXNU/AppleKeyStoreState.git
 [submodule "drivers/Adreno740"]
 	path = drivers/Adreno740
-	url = https://github.com/UniXNU/Adreno740.git
+	url = https://github.com/Allenwdk/Adreno740.git
 [submodule "drivers/ArmCpu"]
 	path = drivers/ArmCpu
 	url = https://github.com/UniXNU/ArmCpu.git
 [submodule "drivers/GopFramebuffer"]
 	path = drivers/GopFramebuffer
-	url = https://github.com/UniXNU/GopFramebuffer.git
+	url = https://github.com/Allenwdk/GopFramebuffer.git
 [submodule "drivers/NativeMetal"]
 	path = drivers/NativeMetal
-	url = https://github.com/UniXNU/NativeMetal.git
+	url = https://github.com/Allenwdk/NativeMetal.git
