@@ -50,6 +50,7 @@ extern "C" {
 #include "QcomRpmh.h"
 }
 #include "FuxiRtcAlarm.h"
+#include "FuxiSleepPending.h"
 #include "ShengPowerPolicy.h"
 
 static_assert(sizeof(armcpu_sleep_board) == 56, "armcpu_sleep_board differs from ArmCpuSleep.h");
@@ -76,6 +77,7 @@ void sheng_wifi_sleep_radio(int sleeping) __attribute__((weak_import));
 int sheng_wifi_wow_armed(void) __attribute__((weak_import));
 void sheng_bt_sleep_resume(void) __attribute__((weak_import));
 void sheng_bt_sleep_rx_mask(int masked) __attribute__((weak_import));        // BluetoothProbe.cpp
+void qcom_dwc3_sleep_resume(void) __attribute__((weak_import));              // QcomDwc3.cpp
 void sheng_audio_sleep_resume(void) __attribute__((weak_import));            // AudioProbe.cpp
 void fuxi_haptics_sleep_quiesce(void) __attribute__((weak_import));          // FuxiHapticsProbe.cpp
 void fuxi_haptics_sleep_resume(void) __attribute__((weak_import));
@@ -129,6 +131,9 @@ enum FuxiWakeSource {
     FuxiWakeModem = 4,
     FuxiWakeWifi = 5,
 };
+static_assert(static_cast<uint32_t>(FuxiWakeNone) == FUXI_SLEEP_WAKE_NONE, "wake none mismatch");
+static_assert(static_cast<uint32_t>(FuxiWakePower) == FUXI_SLEEP_WAKE_POWER, "wake power mismatch");
+static_assert(static_cast<uint32_t>(FuxiWakeTouch) == FUXI_SLEEP_WAKE_TOUCH, "wake touch mismatch");
 
 volatile int gWakeSource = FuxiWakeNone;
 uint32_t gBaseAfter;                    // platform-sleep-wake-after=<seconds>
@@ -153,7 +158,10 @@ constexpr uint32_t kDataWakeIntid = 32u + 432u;   // the IPA's GSI, received mob
 uint32_t gWakeSpis[5] = {kSpmiWakeIntid, kTouchWakeIntid};
 volatile uint32_t gModemWake = 1;
 bool gIpccEntered;
-uint32_t gPowerEdges;                          // fuxi_power_key_edges as the system went to sleep
+fuxi_sleep_pending_state gPendingState;        // power-key edges seen & pending DarkWake->FullWake promotion
+volatile uint32_t gWakeThreadSeq;
+uint32_t gWakeThreadSeen;
+volatile uint32_t gDarkWakePromotes;
 volatile uint32_t *gRsc;                       // the RSC of the application processor, mapped by a test in a shared state
 QcomRscLayout gRscLayout;
 constexpr uint32_t kTcsOffset = 0xd00;
@@ -218,9 +226,8 @@ void fuxiSleepPrepare(void) {
 // to sleep has left nothing pending and would be answered only by the next press. Without the RTC alarm, a sleep that has a time to end at
 // would go on past it: the power state stops the core's own timer.
 int fuxiSleepPending(void) {
-    const bool key = __atomic_load_n(&fuxi_power_key_edges, __ATOMIC_ACQUIRE) != gPowerEdges;
-    if (!key && !gRscBusy && !gRtcRc) return 0;
-    if (key) gWakeSource = FuxiWakePower;
+    const uint32_t edges = __atomic_load_n(&fuxi_power_key_edges, __ATOMIC_ACQUIRE);
+    if (!fuxi_sleep_pending_check(&gPendingState, edges, gRscBusy ? 1 : 0, gRtcRc, &gWakeSource)) return 0;
     native_sleep_board_stats[9] = native_sleep_board_stats[9] + 1;
     return 1;
 }
@@ -245,6 +252,7 @@ int fuxiSleepShouldWake(uint32_t intid) {
         const int source = fuxi_buttons_sleep_should_wake();
         if (source == FuxiButtonsWakePower) {
             gWakeSource = FuxiWakePower;
+            fuxi_sleep_pending_note_wake(&gPendingState, FuxiWakePower);
             native_sleep_board_stats[3] = native_sleep_board_stats[3] + 1;
             sheng_sleep_stats[3] = sheng_sleep_stats[3] + 1;
         } else if (source == FuxiButtonsWakeAlarm) {
@@ -257,6 +265,7 @@ int fuxiSleepShouldWake(uint32_t intid) {
         }
     } else if (intid == kTouchWakeIntid && &fuxi_touch_sleep_should_wake && fuxi_touch_sleep_should_wake()) {
         gWakeSource = FuxiWakeTouch;
+        fuxi_sleep_pending_note_wake(&gPendingState, FuxiWakeTouch);
         native_sleep_board_stats[4] = native_sleep_board_stats[4] + 1;
         native_sleep_board_stats[6] = static_cast<int32_t>(intid);
         sheng_sleep_stats[2] = sheng_sleep_stats[2] + 1;
@@ -272,6 +281,10 @@ void fuxiSleepRestore(void) {
     if (gIpccEntered) fuxi_ipcc_sleep_leave();
     gIpccEntered = false;
     if (&sheng_bt_sleep_rx_mask) sheng_bt_sleep_rx_mask(0);
+    if (fuxi_sleep_pending_peek_user_wake(&gPendingState) != FUXI_SLEEP_WAKE_NONE) {
+        __atomic_fetch_add(&gWakeThreadSeq, 1u, __ATOMIC_ACQ_REL);
+        thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gWakeThreadSeq)));
+    }
     native_sleep_board_stats[2] = native_sleep_board_stats[2] + 1;
 }
 
@@ -351,6 +364,7 @@ void resumeDrivers() {
     resumeGovernors();
     if (&fuxi_ipcc_sleep_resume) fuxi_ipcc_sleep_resume();
     if (&sheng_bt_sleep_resume) sheng_bt_sleep_resume();
+    if (&qcom_dwc3_sleep_resume) qcom_dwc3_sleep_resume();
     if (&sheng_wifi_sleep_radio) sheng_wifi_sleep_radio(0);
     if (&sheng_wifi_wake) sheng_wifi_wake();   // frames and link events of the sleep wait in the rings
     if (&sheng_audio_sleep_resume) sheng_audio_sleep_resume();
@@ -369,7 +383,7 @@ IOReturn fuxiSleepWake(void *, void *, natural_t message, IOService *, void *, v
     IOPMrootDomain *root = IOService::getPMRootDomain();
     switch (message) {
     case kIOMessageSystemWillSleep:
-        gPowerEdges = __atomic_load_n(&fuxi_power_key_edges, __ATOMIC_ACQUIRE);
+        fuxi_sleep_pending_begin_sleep(&gPendingState, __atomic_load_n(&fuxi_power_key_edges, __ATOMIC_ACQUIRE));
         quiesceDrivers();
         gFuxiSleepBoard.wake_spi_count = 2;
         if (gModemWake) {
@@ -401,8 +415,9 @@ IOReturn fuxiSleepWake(void *, void *, natural_t message, IOService *, void *, v
             if (due && due <= now) (void)__atomic_compare_exchange_n(&gAlarmDue[i], &due, 0ull, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
         }
         sheng_sleep_stats[7] = sheng_sleep_stats[7] + 1;
-        if (root && (gWakeSource == FuxiWakePower || gWakeSource == FuxiWakeTouch))
-            root->requestUserActive(root, wakeReasonName(gWakeSource));
+        const uint32_t userWake = fuxi_sleep_pending_take_user_wake(&gPendingState);
+        if (root && (userWake == FuxiWakePower || userWake == FuxiWakeTouch))
+            root->requestUserActive(root, wakeReasonName(static_cast<int>(userWake)));
         const volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;
         IOLog("[fuxi-sleep] woke by %s (reason %u intid %u) after %llu ms; sleeps %u spurious %u masked %u ticks %u unarmed %u "
               "cpu_off failures %u rtc rc %d\n", wakeReasonName(gWakeSource), st.last_reason, st.last_intid,
@@ -606,6 +621,28 @@ void testThread(void *, wait_result_t) {
     __atomic_store_n(&gTestBusy, 0u, __ATOMIC_RELEASE);
 }
 
+void fuxiWakeThread(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "fuxi-sleep-wake");
+    for (;;) {
+        assert_wait(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gWakeThreadSeq)), THREAD_UNINT);
+        if (__atomic_load_n(&gWakeThreadSeq, __ATOMIC_ACQUIRE) != gWakeThreadSeen) {
+            clear_wait(current_thread(), THREAD_AWAKENED);
+        } else {
+            thread_block(THREAD_CONTINUE_NULL);
+        }
+        gWakeThreadSeen = __atomic_load_n(&gWakeThreadSeq, __ATOMIC_ACQUIRE);
+        const uint32_t pending = fuxi_sleep_pending_take_user_wake(&gPendingState);
+        if (pending != FuxiWakePower && pending != FuxiWakeTouch) continue;
+        if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
+            const char *reason = wakeReasonName(static_cast<int>(pending));
+            root->claimSystemWakeEvent(root, kWakeEventSource, reason);
+            root->requestUserActive(root, reason);
+            __atomic_fetch_add(&gDarkWakePromotes, 1u, __ATOMIC_RELAXED);
+            IOLog("[fuxi-sleep] promoted wake to user active: %s\n", reason);
+        }
+    }
+}
+
 void fuxiSleepThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "fuxi-sleep");
     int rc = -1;
@@ -637,6 +674,10 @@ void fuxiSleepThread(void *, wait_result_t) {
     }
     native_sleep_board_stats[0] = notifier ? 2 : -4;
     sheng_sleep_stats[0] = notifier ? 2 : -4;
+    if (notifier) {
+        thread_t wakeThread = nullptr;
+        if (kernel_thread_start(fuxiWakeThread, nullptr, &wakeThread) == KERN_SUCCESS) thread_deallocate(wakeThread);
+    }
     if (!notifier) __atomic_store_n(&arm64_platform_sleep_allowed, 0u, __ATOMIC_RELEASE);
     IOLog("[fuxi-sleep] %s: wake INTIDs %u spmi (power, rtc alarm), %u touch; automatic sleep %s\n",
           notifier ? "ready" : "no sleep/wake interest", kSpmiWakeIntid, kTouchWakeIntid, gAuto ? "on" : "off");
@@ -704,14 +745,15 @@ extern "C" int fuxi_sleep_text(char *text, unsigned capacity) {
     clock_get_calendar_microtime(&wall, &micro);
     snprintf(text, capacity,
              "time=%lu state=%d auto=%u allowed=%u passed=%u busy=%u stage=%u result=%d after=%u ack=%u panel=%u\n"
-             "wake=%s intid=%d prepares=%d restores=%d power=%d touch=%d alarm=%d modem=%d refused=%d early=%d willsleep=%d poweredon=%d\n"
+             "wake=%s intid=%d prepares=%d restores=%d power=%d touch=%d alarm=%d modem=%d refused=%d early=%d promotes=%u willsleep=%d poweredon=%d\n"
              "cpu phase=%u sleeps=%u test_sleeps=%u reason=%u intid=%u ms=%llu spurious=%u masked=%u ticks=%u unarmed=%u off_fail=%u\n"
              "psci state=0x%x attempts=%u powerdowns=%u inline=%u errors=%u rc=%d refused=%u source=%u osi=%d\n"
              "rtc state=%d apid=%d armed=%d fired=%d rc=%d counter=%d alarm=%d ctrl=0x%x | display=%d ufs_held=%u | wdt rc=%d active=%d %s\n",
              static_cast<unsigned long>(wall), sheng_sleep_stats[0], gAuto, arm64_platform_sleep_allowed, gPassed, gTestBusy, gTestStage, gTestResult, gTestAfter,
              gAckPending ? 1u : 0u, panelOn() ? 1u : 0u, wakeReasonName(gWakeSource), native_sleep_board_stats[6], native_sleep_board_stats[1],
              native_sleep_board_stats[2], native_sleep_board_stats[3], native_sleep_board_stats[4], native_sleep_board_stats[7],
-             native_sleep_board_stats[8], native_sleep_board_stats[5], native_sleep_board_stats[9], sheng_sleep_stats[6], sheng_sleep_stats[7], st->phase, st->entries, gTestSleeps,
+             native_sleep_board_stats[8], native_sleep_board_stats[5], native_sleep_board_stats[9],
+             __atomic_load_n(&gDarkWakePromotes, __ATOMIC_RELAXED), sheng_sleep_stats[6], sheng_sleep_stats[7], st->phase, st->entries, gTestSleeps,
              st->last_reason, st->last_intid, static_cast<unsigned long long>(st->asleep_ticks / (counterHz() / 1000)), st->spurious,
              st->masked, st->ticks, st->unarmed, st->cpu_off_failures, deep[ArmcpuDeepState], deep[ArmcpuDeepAttempts],
              deep[ArmcpuDeepPowerdowns], deep[ArmcpuDeepInline], deep[ArmcpuDeepErrors], static_cast<int>(deep[ArmcpuDeepLastRc]),
