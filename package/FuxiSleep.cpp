@@ -73,6 +73,9 @@ extern volatile uint32_t native_touch_aod_mode[2] __attribute__((weak_import)); 
 extern volatile uint32_t fuxi_buttons_wake_pulses __attribute__((weak_import));  // FuxiHidButtons.cpp
 void qcom_dsi_backlight_display_power(bool on) __attribute__((weak_import));
 int qcom_dsi_backlight_aod_doze(bool enter) __attribute__((weak_import));
+uint64_t native_legacy_flipbook_next_cont(void) __attribute__((weak_import));
+int native_legacy_flipbook_service(int waitIfClose, int keepDoze) __attribute__((weak_import));
+void native_legacy_flipbook_clear(void) __attribute__((weak_import));
 void fuxi_hid_send_wake_pulse(void) __attribute__((weak_import));
 void fuxi_touch_note_wake_pulse(void) __attribute__((weak_import));
 void qcom_pmic_flash_sleep_quiesce(void) __attribute__((weak_import));
@@ -199,6 +202,8 @@ uint64_t counterHz() {
     return v ? v : 19200000ull;
 }
 
+bool aodModeActive();
+
 // Seconds until this sleep has to end by itself, 0 for no limit.
 uint32_t secondsToWake() {
     uint32_t after = bounded() ? gTestAfter : gBaseAfter;
@@ -209,6 +214,20 @@ uint32_t secondsToWake() {
         const uint64_t due = __atomic_load_n(&gAlarmDue[i], __ATOMIC_ACQUIRE);
         if (!due) continue;
         const uint64_t left = due > now ? (due - now) / hz + 1 : 1;
+        if (!after || left < after) after = left > 0x7fffffffull ? 0x7fffffffu : static_cast<uint32_t>(left);
+    }
+    const uint64_t fbDue = (&native_legacy_flipbook_next_cont && aodModeActive() && gAodSleepHoldEnabled)
+        ? native_legacy_flipbook_next_cont() : 0ull;
+    if (fbDue) {
+        const uint64_t nowCont = mach_continuous_time();
+        uint64_t oneSec = 0;
+        nanoseconds_to_absolutetime(1000000000ull, &oneSec);
+        if (!oneSec) oneSec = 24000000ull;
+        uint64_t left = 1;
+        if (fbDue > nowCont) {
+            const uint64_t s = (fbDue - nowCont + oneSec / 2) / oneSec;
+            left = s > kRtcMargin ? s - kRtcMargin : 1;
+        }
         if (!after || left < after) after = left > 0x7fffffffull ? 0x7fffffffu : static_cast<uint32_t>(left);
     }
     return after;
@@ -435,6 +454,7 @@ void resumeDrivers() {
     if (gAodSleepHold) {
         gAodSleepHold = false;
         if (!aodModeActive() || gWakeSource == FuxiWakePower || gWakeSource == FuxiWakeTouch) {
+            if (&native_legacy_flipbook_clear) native_legacy_flipbook_clear();
             if (&qcom_dsi_backlight_aod_doze) (void)qcom_dsi_backlight_aod_doze(false);
         }
         return;
@@ -489,6 +509,8 @@ IOReturn fuxiSleepWake(void *, void *, natural_t message, IOService *, void *, v
         if (root && (userWake == FuxiWakePower || userWake == FuxiWakeTouch)) {
             root->requestUserActive(root, wakeReasonName(static_cast<int>(userWake)));
             maybePulseTouchWake(userWake);
+        } else if (gWakeSource == FuxiWakeAlarm && aodModeActive() && &native_legacy_flipbook_service) {
+            (void)native_legacy_flipbook_service(1, 1);
         }
         const volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;
         IOLog("[fuxi-sleep] woke by %s (reason %u intid %u) after %llu ms; sleeps %u spurious %u masked %u ticks %u unarmed %u "
@@ -715,6 +737,7 @@ void fuxiWakeThread(void *, wait_result_t) {
             const char *reason = wakeReasonName(static_cast<int>(pending));
             root->claimSystemWakeEvent(root, kWakeEventSource, reason);
             root->requestUserActive(root, reason);
+            if (&native_legacy_flipbook_clear) native_legacy_flipbook_clear();
             if (&qcom_dsi_backlight_aod_doze) (void)qcom_dsi_backlight_aod_doze(false);
             maybePulseTouchWake(pending);
             __atomic_fetch_add(&gDarkWakePromotes, 1u, __ATOMIC_RELAXED);

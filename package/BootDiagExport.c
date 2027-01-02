@@ -636,6 +636,8 @@ SYSCTL_PROC(_kern, OID_AUTO, unixnu_soc_sleep, CTLTYPE_STRING | CTLFLAG_RD | CTL
 extern volatile uint64_t sheng_frame_gaps[12] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_frame_lag[8] __attribute__((weak_import));      // refreshes shown after the requested time: -2 to 4, unknown
 extern volatile uint32_t native_legacy_timed_present __attribute__((weak_import));
+extern volatile uint32_t native_legacy_aod_flipbook __attribute__((weak_import));
+extern volatile uint32_t native_legacy_flipbook_stats[10] __attribute__((weak_import));
 extern volatile uint64_t native_legacy_frame_log[1024][3] __attribute__((weak_import));
 extern volatile uint32_t native_legacy_frame_log_count __attribute__((weak_import));
 static int unixnu_frame_log SYSCTL_HANDLER_ARGS {
@@ -724,6 +726,33 @@ static int unixnu_timed_present SYSCTL_HANDLER_ARGS {
 }
 static const char d_timed_present[] BDE_DC = "Swaps wait for the display time the compositor asked for: 0 off, 1 except targets just under a refresh late, 2 all (boot argument gop-timed-present)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_timed_present, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_timed_present, "I", d_timed_present);
+static int unixnu_aod_flipbook_control(int set, int value) {
+    if (!set) return (int)native_legacy_aod_flipbook;
+    if (value < 0 || value > 1) return -2;
+    __atomic_store_n(&native_legacy_aod_flipbook, (uint32_t)value, __ATOMIC_RELEASE);
+    return 0;
+}
+static int unixnu_aod_flipbook SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &native_legacy_aod_flipbook ? unixnu_sleep_int(oidp, req, unixnu_aod_flipbook_control) : ENOTSUP;
+}
+static int unixnu_flipbook_stat SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (!&native_legacy_flipbook_stats) return ENOTSUP;
+    char out[256];
+    snprintf(out, sizeof out,
+             "en=%u queued=%u shown=%u skipped=%u cleared=%u dropped=%u errors=%u count=%u kb=%u last_dr=%u last_lat=%d",
+             &native_legacy_aod_flipbook ? (unsigned)native_legacy_aod_flipbook : 0u,
+             native_legacy_flipbook_stats[0], native_legacy_flipbook_stats[1], native_legacy_flipbook_stats[2],
+             native_legacy_flipbook_stats[3], native_legacy_flipbook_stats[4], native_legacy_flipbook_stats[5],
+             native_legacy_flipbook_stats[6], native_legacy_flipbook_stats[7], native_legacy_flipbook_stats[8],
+             (int32_t)native_legacy_flipbook_stats[9]);
+    return SYSCTL_OUT(req, out, strlen(out) + 1);
+}
+static const char d_aod_flipbook[] BDE_DC = "Hold far-dated AOD FlipBook swaps for RTC/timer release (0 off, 1 on; boot-arg aod-flipbook-hold)";
+static const char d_flipbook_stat[] BDE_DC = "AOD FlipBook queue stats";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_aod_flipbook, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_aod_flipbook, "I", d_aod_flipbook);
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_flipbook_stat, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_flipbook_stat, "A", d_flipbook_stat);
 /* Nuwa keeps native CLPC instead of upstream fuxi-walt-demand CpuFreqProbe; floor/clocks/scroll_hint return ENOTSUP,
  * while unixnu_mem_floor connects to fuxi_mem_floor_control() in nuwa's CpuFreqProbe.cpp. */
 static int unixnu_cpu_floor SYSCTL_HANDLER_ARGS {
