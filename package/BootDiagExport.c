@@ -25,8 +25,12 @@ extern int fuxi_sleep_auto_control(int set, int value) __attribute__((weak_impor
 extern int fuxi_sleep_after_control(int set, int value) __attribute__((weak_import));
 extern int fuxi_sleep_test_control(int set, int value) __attribute__((weak_import));
 extern int fuxi_sleep_modem_wake_control(int set, int value) __attribute__((weak_import));
+extern int fuxi_sleep_aod_control(int set, int value) __attribute__((weak_import));
 extern int fuxi_sleep_ack(void) __attribute__((weak_import));
 extern int fuxi_sleep_text(char *text, unsigned capacity) __attribute__((weak_import));
+extern int qcom_dsi_backlight_debug_text(char *out, unsigned capacity) __attribute__((weak_import));
+extern int qcom_dsi_backlight_debug_action(int action) __attribute__((weak_import));
+extern int qcom_dsi_backlight_aod_mode_control(int set, int value) __attribute__((weak_import));
 extern int fuxi_soc_sleep_text(char *text, unsigned capacity) __attribute__((weak_import));
 extern volatile uint32_t sheng_wifi_sleep_off_enabled __attribute__((weak_import));
 extern void qcom_dpu9_fuxi_debug_snapshot(uint32_t out[14]) __attribute__((weak_import));
@@ -571,6 +575,33 @@ static int unixnu_sleep_stat SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     return &fuxi_sleep_text ? unixnu_sleep_string(req, fuxi_sleep_text) : ENOTSUP;
 }
+static int unixnu_bl_stat SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    return &qcom_dsi_backlight_debug_text ? unixnu_sleep_string(req, qcom_dsi_backlight_debug_text) : ENOTSUP;
+}
+static int unixnu_bl_kick_control(int set, int value) {
+    return set ? qcom_dsi_backlight_debug_action(value) : 0;
+}
+static int unixnu_bl_kick SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &qcom_dsi_backlight_debug_action ? unixnu_sleep_int(oidp, req, unixnu_bl_kick_control) : ENOTSUP;
+}
+static int unixnu_aod_mode SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &qcom_dsi_backlight_aod_mode_control ? unixnu_sleep_int(oidp, req, qcom_dsi_backlight_aod_mode_control) : ENOTSUP;
+}
+static int unixnu_aod_sleep SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+    return &fuxi_sleep_aod_control ? unixnu_sleep_int(oidp, req, fuxi_sleep_aod_control) : ENOTSUP;
+}
+static const char d_bl_stat[] BDE_DC = "Backlight, panel and DSI0 diagnostic state";
+static const char d_bl_kick[] BDE_DC = "1=exit Doze+refresh+DBV, 2=DCS 0x29 wake, 3=DCS 0x28->0x29, 4=enter Doze";
+static const char d_aod_mode[] BDE_DC = "HW Doze mode (0=off, 1=HS, 2=LP)";
+static const char d_aod_sleep[] BDE_DC = "AOD S3 mask (bit0=hold, bit1=park mm)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_bl_stat, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_bl_stat, "A", d_bl_stat);
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_bl_kick, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_bl_kick, "I", d_bl_kick);
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_aod_mode, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_aod_mode, "I", d_aod_mode);
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_aod_sleep, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_aod_sleep, "I", d_aod_sleep);
 static int unixnu_soc_sleep SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     return &fuxi_soc_sleep_text ? unixnu_sleep_string(req, fuxi_soc_sleep_text) : ENOTSUP;

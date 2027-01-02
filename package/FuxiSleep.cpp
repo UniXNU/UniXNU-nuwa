@@ -114,6 +114,7 @@ int fuxi_sleep_auto_control(int set, int value);
 int fuxi_sleep_after_control(int set, int value);
 int fuxi_sleep_test_control(int set, int value);
 int fuxi_sleep_modem_wake_control(int set, int value);
+int fuxi_sleep_aod_control(int set, int value);
 int fuxi_sleep_ack(void);
 int fuxi_sleep_text(char *text, unsigned capacity);
 }
@@ -764,6 +765,14 @@ extern "C" int fuxi_sleep_modem_wake_control(int set, int value) {
     if (value < 0 || value > 1) return -2;
     if (!&fuxi_ipcc_sleep_enter) return -1;
     gModemWake = static_cast<uint32_t>(value);
+    return 0;
+}
+
+extern "C" int fuxi_sleep_aod_control(int set, int value) {
+    if (!set) return (gAodSleepHoldEnabled ? 1 : 0) | (gAodParkMmEnabled ? 2 : 0);
+    if (value < 0 || value > 3) return -2;
+    gAodSleepHoldEnabled = (value & 1) != 0;
+    gAodParkMmEnabled = (value & 2) != 0;
     return 0;
 }
 
